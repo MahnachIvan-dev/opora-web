@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { authenticateRequest } from "@/lib/auth";
 import { getPool } from "@/lib/db";
 
+export const dynamic = "force-dynamic";
+
 export async function GET(req: NextRequest) {
   const auth = await authenticateRequest(req);
   if (!auth) return NextResponse.json({ error: "Нет авторизации" }, { status: 401 });
@@ -37,10 +39,12 @@ export async function GET(req: NextRequest) {
       groupChatId: r.group_chat_id ? String(r.group_chat_id) : null,
     }));
 
-    return NextResponse.json({ chats, activeCount: chats.length, maxClients });
+    return NextResponse.json(
+      { chats, activeCount: chats.length, maxClients },
+      { headers: { "Cache-Control": "no-store" } }
+    );
   }
 
-  // Клиент: возвращаем только его активный заказ без раскрытия id админа
   const { rows } = await pool.query(
     `SELECT o.id, o.status, o.category, a.display_name AS admin_name
      FROM orders o
@@ -50,5 +54,5 @@ export async function GET(req: NextRequest) {
     [auth.telegramId]
   );
 
-  return NextResponse.json({ activeOrder: rows[0] ?? null });
+  return NextResponse.json({ activeOrder: rows[0] ?? null }, { headers: { "Cache-Control": "no-store" } });
 }
