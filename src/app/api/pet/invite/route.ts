@@ -3,6 +3,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { authenticateRequest } from "@/lib/auth";
 import { getPool } from "@/lib/db";
 
+export const dynamic = "force-dynamic";
+
 export async function POST(req: NextRequest) {
   const auth = await authenticateRequest(req);
   if (!auth?.isAdmin && !auth?.isOwner) {
@@ -10,10 +12,9 @@ export async function POST(req: NextRequest) {
   }
 
   const pool = getPool();
-  await pool.query(
-    `INSERT INTO pets (owner_telegram_id) VALUES ($1) ON CONFLICT (owner_telegram_id) DO NOTHING`,
-    [auth.telegramId]
-  );
+  await pool.query(`INSERT INTO pets (owner_telegram_id) VALUES ($1) ON CONFLICT (owner_telegram_id) DO NOTHING`, [
+    auth.telegramId,
+  ]);
   const { rows: petRows } = await pool.query("SELECT id FROM pets WHERE owner_telegram_id = $1", [auth.telegramId]);
   const token = crypto.randomBytes(6).toString("hex");
 
