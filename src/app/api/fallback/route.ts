@@ -3,6 +3,8 @@ import { authenticateRequest } from "@/lib/auth";
 import { getPool } from "@/lib/db";
 import { emitEvent, logAudit } from "@/lib/audit";
 
+export const dynamic = "force-dynamic";
+
 export async function POST(req: NextRequest) {
   const auth = await authenticateRequest(req);
   if (!auth) return NextResponse.json({ error: "Нет авторизации" }, { status: 401 });
@@ -23,10 +25,10 @@ export async function POST(req: NextRequest) {
 
   if (action === "temp") {
     const orderId = Number(body.orderId);
-    const { rows: ord } = await pool.query(
-      `SELECT * FROM orders WHERE id = $1 AND client_id = $2`,
-      [orderId, auth.telegramId]
-    );
+    const { rows: ord } = await pool.query(`SELECT * FROM orders WHERE id = $1 AND client_id = $2`, [
+      orderId,
+      auth.telegramId,
+    ]);
     const order = ord[0];
     if (!order) return NextResponse.json({ error: "Заказ не найден" }, { status: 404 });
 
