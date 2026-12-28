@@ -4,6 +4,8 @@ import { getPool } from "@/lib/db";
 import { applyDecay, computeStage } from "@/lib/pet";
 import { emitEvent } from "@/lib/audit";
 
+export const dynamic = "force-dynamic";
+
 export async function POST(req: NextRequest) {
   const auth = await authenticateRequest(req);
   if (!auth) return NextResponse.json({ error: "Нет авторизации" }, { status: 401 });
@@ -20,8 +22,7 @@ export async function POST(req: NextRequest) {
   const pet = rows[0];
   if (!pet) return NextResponse.json({ error: "Питомец не найден" }, { status: 404 });
 
-  // Доступ: сам владелец питомца ИЛИ клиент с действующим приглашением (или закреплённый за этим админом)
-  const isOwnerOfPet = Number(pet.owner_telegram_id) === auth.telegramId;
+  const isOwnerOfPet = Number(pet.owner_telegram_id) === auth.telegramId || auth.isOwner;
   if (!isOwnerOfPet) {
     const { rows: inv } = await pool.query(
       `SELECT 1 FROM pet_invites WHERE pet_id = $1 AND expires_at > NOW() LIMIT 1`,
@@ -60,5 +61,16 @@ export async function POST(req: NextRequest) {
   );
 
   await emitEvent("pet.updated", "all", { petId, stage, paint, sleep, mood });
-  return NextResponse.json({ ok: true, pet: updated[0] });
+  return NextResponse.json({
+    ok: true,
+    pet: {
+      id: Number(updated[0].id),
+      stage: updated[0].stage,
+      xp: Number(updated[0].xp),
+      paint: Number(updated[0].paint),
+      sleep: Number(updated[0].sleep),
+      mood: Number(updated[0].mood),
+      hasHeadphones: Boolean(updated[0].has_headphones),
+    },
+  });
 }
