@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { authenticateRequest } from "@/lib/auth";
 import { callBotInternal } from "@/lib/botClient";
 
+export const dynamic = "force-dynamic";
+
 export async function POST(req: NextRequest) {
   const auth = await authenticateRequest(req);
   if (!auth) return NextResponse.json({ error: "Нет авторизации" }, { status: 401 });
@@ -11,7 +13,7 @@ export async function POST(req: NextRequest) {
     const res = await callBotInternal("/internal/backup", { ownerId: auth.telegramId });
     if (!res) {
       return NextResponse.json(
-        { error: "Не задан BOT_INTERNAL_URL — подключите сервер бота на Bothost для запуска pg_dump" },
+        { error: "На Vercel не задан BOT_INTERNAL_URL — укажите https://домен-бота.bothost.tech" },
         { status: 503 }
       );
     }
