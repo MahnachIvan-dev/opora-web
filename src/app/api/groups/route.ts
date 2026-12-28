@@ -4,6 +4,8 @@ import { authenticateRequest } from "@/lib/auth";
 import { getPool } from "@/lib/db";
 import { emitEvent, logAudit } from "@/lib/audit";
 
+export const dynamic = "force-dynamic";
+
 export async function POST(req: NextRequest) {
   const auth = await authenticateRequest(req);
   if (!auth?.isOwner) return NextResponse.json({ error: "Доступно только владельцу" }, { status: 403 });
@@ -16,7 +18,7 @@ export async function POST(req: NextRequest) {
   const { rows } = await pool.query(
     `INSERT INTO work_groups (category, connect_code, code_expires_at, status)
      VALUES ($1, $2, NOW() + INTERVAL '5 minutes', 'pending')
-     RETURNING id, connect_code, code_expires_at, category`,
+     RETURNING id, connect_code, code_expires_at, category, status`,
     [category, code]
   );
 
