@@ -4,7 +4,10 @@ import { useState } from "react";
 import { Home, Star, Flame, Droplet, EyeOff, Eye, BadgeCheck, Snowflake, Check } from "lucide-react";
 import { BottomNav } from "./BottomNav";
 import { AvatarSmiley } from "./AvatarSmiley";
+import { DrippingStar } from "./DrippingStar";
 import { PetView } from "./PetView";
+import { playBlip } from "@/lib/sound";
+import { pluralRu } from "@/lib/plural";
 
 const STAR_CAPTIONS: Record<number, string> = {
   1: "Было тяжело",
@@ -20,70 +23,91 @@ export function ClientView({
   data,
   initialTab,
   apiFetch,
+  onMutateData,
   onReload,
+  onNotify,
 }: {
   data: any;
   initialTab?: string;
   apiFetch: (path: string, init?: RequestInit) => Promise<any>;
-  onReload: () => Promise<void>;
+  onMutateData: (updater: (prev: any) => any) => void;
+  onReload: (silent?: boolean) => Promise<void>;
+  onNotify: (msg: string) => void;
 }) {
   const [tab, setTab] = useState(initialTab || "admins");
   const [filter, setFilter] = useState<"all" | "chat" | "tarot">("all");
-  const [anon, setAnon] = useState<boolean>(Boolean(data.anonymous));
   const [starsMain, setStarsMain] = useState<number>(5);
   const [starsTemp, setStarsTemp] = useState<number>(5);
-  const [toast, setToast] = useState<string | null>(null);
+  const [waveKey, setWaveKey] = useState<number>(1);
+  const [submitting, setSubmitting] = useState<boolean>(false);
 
-  function showToast(msg: string) {
-    setToast(msg);
-    setTimeout(() => setToast(null), 3000);
-  }
+  const anon = Boolean(data.anonymous);
 
   async function toggleAnon() {
     const next = !anon;
-    setAnon(next);
-    await apiFetch("/api/client/preferences", {
-      method: "POST",
-      body: JSON.stringify({ anonymous: next }),
-    });
+    playBlip("toggle");
+    (window as any).Telegram?.WebApp?.HapticFeedback?.impactOccurred?.("light");
+    onMutateData((prev) => ({ ...prev, anonymous: next }));
+    onNotify(next ? "Анонимный режим включён" : "Анонимный режим выключен");
+    try {
+      await apiFetch("/api/client/preferences", {
+        method: "POST",
+        body: JSON.stringify({ anonymous: next }),
+      });
+    } catch (e: any) {
+      onMutateData((prev) => ({ ...prev, anonymous: !next }));
+      onNotify(e.message);
+    }
   }
 
   async function startOrder(category: "chat" | "tarot", adminId?: number, isDirect?: boolean) {
+    if (submitting) return;
+    setSubmitting(true);
+    playBlip("success");
+    (window as any).Telegram?.WebApp?.HapticFeedback?.impactOccurred?.("medium");
     try {
-      await apiFetch("/api/order", {
+      const res = await apiFetch("/api/order", {
         method: "POST",
         body: JSON.stringify({ category, adminId, isDirect }),
       });
-      showToast("Заказ открыт! Перейдите в чат с ботом.");
-      await onReload();
+      onMutateData((prev) => ({ ...prev, activeOrder: res.order || prev.activeOrder }));
+      onNotify("Заказ открыт — переходите в чат с ботом");
+      await onReload(true);
     } catch (e: any) {
-      showToast(e.message);
+      onNotify(e.message);
+    } finally {
+      setSubmitting(false);
     }
   }
 
   async function handleFallback(action: "temp" | "wait") {
-    if (!data.silentOffer) return;
+    if (!data.silentOffer || submitting) return;
+    setSubmitting(true);
+    playBlip("success");
     try {
       const res = await apiFetch("/api/fallback", {
         method: "POST",
         body: JSON.stringify({ action, orderId: data.silentOffer.orderId }),
       });
-      showToast(action === "temp" ? `Подключён временный админ: ${res.tempAdminName}` : res.message);
-      await onReload();
+      onMutateData((prev) => ({ ...prev, silentOffer: null }));
+      onNotify(action === "temp" ? `Подключён временный админ: ${res.tempAdminName}` : res.message);
+      await onReload(true);
     } catch (e: any) {
-      showToast(e.message);
+      onNotify(e.message);
+    } finally {
+      setSubmitting(false);
     }
   }
 
   async function submitRating() {
     const order = data.unratedOrder;
     if (!order) {
-      showToast("Нет завершённого диалога для оценки");
+      onNotify("Сейчас нет завершённого диалога для оценки");
       return;
     }
-    const ratings: Array<{ adminRole: "main" | "temp"; stars: number }> = [
-      { adminRole: "main", stars: starsMain },
-    ];
+    setSubmitting(true);
+    playBlip("success");
+    const ratings: Array<{ adminRole: "main" | "temp"; stars: number }> = [{ adminRole: "main", stars: starsMain }];
     if (order.temp_name) {
       ratings.push({ adminRole: "temp", stars: starsTemp });
     }
@@ -92,15 +116,18 @@ export function ClientView({
         method: "POST",
         body: JSON.stringify({ orderId: order.id, ratings }),
       });
-      showToast("Спасибо за оценку!");
+      onMutateData((prev) => ({ ...prev, unratedOrder: null }));
+      onNotify("Спасибо за оценку");
       const tg = (window as any).Telegram?.WebApp;
       if (tg?.close) {
-        setTimeout(() => tg.close(), 400);
+        setTimeout(() => tg.close(), 450);
       } else {
-        await onReload();
+        await onReload(true);
       }
     } catch (e: any) {
-      showToast(e.message);
+      onNotify(e.message);
+    } finally {
+      setSubmitting(false);
     }
   }
 
@@ -113,20 +140,19 @@ export function ClientView({
   const mainPin = (data.pinnedAdmins || []).find((p: any) => p.role === "main");
   const tempPins = (data.pinnedAdmins || []).filter((p: any) => p.role === "temp");
 
+  const today = new Date();
+  const weekStart = new Date(today);
+  weekStart.setDate(today.getDate() - today.getDay());
+  const streakMap = new Map<string, string>((data.streak?.days || []).map((d: any) => [d.day_date, d.status]));
+  const streakCount = Number(data.streak?.currentDays ?? 0);
+
   return (
     <div className="relative z-10 max-w-md mx-auto pb-24">
-      {toast && (
-        <div className="fixed top-14 left-4 right-4 z-50 max-w-md mx-auto bg-[#ff8a1f] text-black font-semibold text-sm px-4 py-2.5 rounded-[8px] shadow-lg">
-          {toast}
-        </div>
-      )}
-
       {/* ВКЛАДКА 1: АДМИНЫ */}
       {tab === "admins" && (
-        <div className="px-4 space-y-4">
-          {/* Фильтры + Анонимно */}
-          <div className="flex items-center justify-between border-b border-[#1f1f1f] pb-2">
-            <div className="flex items-center gap-5 text-[15px]">
+        <div key="tab-admins" className="px-4 pt-3 space-y-4 m-in">
+          <div className="flex items-center justify-between border-b border-[#303030] pb-2">
+            <div role="tablist" aria-label="Категории" className="flex items-center gap-4 text-[15px]">
               {[
                 { id: "all", label: "Все" },
                 { id: "chat", label: "Общение" },
@@ -134,56 +160,84 @@ export function ClientView({
               ].map((f) => (
                 <button
                   key={f.id}
-                  onClick={() => setFilter(f.id as any)}
-                  className={`relative pb-2 font-semibold transition-colors ${
-                    filter === f.id ? "text-white" : "text-neutral-500"
+                  role="tab"
+                  aria-selected={filter === f.id}
+                  onClick={() => {
+                    playBlip("tap");
+                    setFilter(f.id as any);
+                  }}
+                  className={`relative pb-2 font-bold transition-colors duration-200 ${
+                    filter === f.id ? "text-white" : "text-[#a6a6a6]"
                   }`}
                 >
                   {f.label}
                   {filter === f.id && (
-                    <span className="absolute left-0 right-0 -bottom-[9px] h-[3px] bg-[#ff8a1f] rounded-full" />
+                    <span className="absolute left-0 right-0 -bottom-[9px] h-[3px] bg-[#ff8a1f] rounded-[2px]" />
                   )}
                 </button>
               ))}
             </div>
 
             <button
+              type="button"
+              aria-pressed={anon}
               onClick={toggleAnon}
-              className="flex items-center gap-1.5 text-sm font-medium text-white"
+              className="opora-btn flex items-center gap-1.5 text-[14px] font-semibold text-white"
             >
-              {anon ? (
-                <EyeOff className="w-4 h-4 text-[#ff8a1f]" />
-              ) : (
-                <Eye className="w-4 h-4 text-neutral-500" />
-              )}
+              {anon ? <EyeOff className="w-4 h-4 text-[#ff8a1f]" /> : <Eye className="w-4 h-4 text-[#a6a6a6]" />}
               <span>Анонимно</span>
             </button>
           </div>
 
-          {/* Блок «Ваши админы» (основной + до двух временных) */}
+          {/* Активный диалог */}
+          {data.activeOrder && (
+            <div className="bg-[#161616] border border-[#ff8a1f] rounded-[8px] p-3.5 flex items-center justify-between gap-3">
+              <div>
+                <div className="text-[13px] font-bold text-[#ff8a1f]">
+                  {data.activeOrder.status === "calling" || data.activeOrder.status === "queued"
+                    ? "Ищем свободного админа..."
+                    : data.activeOrder.status === "close_requested"
+                    ? "Ожидаем закрытия диалога"
+                    : `Идёт диалог${data.activeOrder.temp_name || data.activeOrder.main_name ? ` · ${data.activeOrder.temp_name || data.activeOrder.main_name}` : ""}`}
+                </div>
+                <div className="text-[13px] text-[#a6a6a6] mt-0.5">
+                  Пишите в личку бота — сообщения уходят анонимно.
+                </div>
+              </div>
+              <button
+                onClick={() => (window as any).Telegram?.WebApp?.close?.()}
+                className="opora-btn surface-orange bg-[#ff8a1f] text-black font-bold text-[13px] px-3.5 py-2.5 rounded-[8px] shrink-0"
+              >
+                В чат
+              </button>
+            </div>
+          )}
+
+          {/* Блок «Ваши админы» */}
           {mainPin && (
-            <div className="bg-[#141414] border border-[#222] rounded-[8px] p-3.5 space-y-3">
-              <div className="text-xs text-neutral-400">Ваши админы</div>
+            <div className="bg-[#161616] border border-[#303030] rounded-[8px] p-3.5 space-y-3">
+              <div className="text-[13px] text-[#a6a6a6]">Ваши админы</div>
 
               <div className="flex items-center justify-between gap-3">
                 <div className="flex items-center gap-3">
                   <AvatarSmiley src={mainPin.avatar_data_url} name={mainPin.name} size="md" rounded="card" />
                   <div>
-                    <div className="font-bold text-base leading-tight">{mainPin.name}</div>
-                    <div className="text-xs text-neutral-400">
+                    <div className="font-bold text-[16px] leading-tight">{mainPin.name}</div>
+                    <div className="text-[13px] text-[#a6a6a6]">
                       ваш админ · {mainPin.category === "tarot" ? "Таро" : "Общение"}
                     </div>
                   </div>
                 </div>
 
                 {data.silentOffer ? (
-                  <span className="text-xs font-semibold text-[#ff8a1f]">
+                  <span className="text-[13px] font-bold font-mono text-[#ff8a1f]">
                     молчит {data.silentOffer.hoursSilent} ч
                   </span>
                 ) : (
                   <button
+                    disabled={submitting}
                     onClick={() => startOrder(mainPin.category, Number(mainPin.admin_id), true)}
-                    className="bg-[#ff8a1f] text-black text-xs font-bold px-3.5 py-2 rounded-[6px]"
+                    className="opora-btn surface-orange bg-[#ff8a1f] text-black text-[13px] font-extrabold px-4 py-2.5 rounded-[8px]"
                   >
                     Написать
                   </button>
@@ -191,17 +245,20 @@ export function ClientView({
               </div>
 
               {tempPins.map((tp: any) => (
-                <div key={tp.admin_id} className="flex items-center justify-between gap-3 pt-2 border-t border-[#222]">
+                <div key={tp.admin_id} className="flex items-center justify-between gap-3 pt-2.5 border-t border-[#303030]">
                   <div className="flex items-center gap-3">
                     <AvatarSmiley src={tp.avatar_data_url} name={tp.name} size="sm" rounded="card" />
                     <div>
-                      <div className="font-semibold text-sm">{tp.name}</div>
-                      <div className="text-xs text-[#ff8a1f]">временный · {tp.category === "tarot" ? "Таро" : "Общение"}</div>
+                      <div className="font-bold text-[14px]">{tp.name}</div>
+                      <div className="text-[13px] text-[#ff8a1f]">
+                        временный · {tp.category === "tarot" ? "Таро" : "Общение"}
+                      </div>
                     </div>
                   </div>
                   <button
+                    disabled={submitting}
                     onClick={() => startOrder(tp.category, Number(tp.admin_id), true)}
-                    className="bg-[#222] text-white text-xs font-semibold px-3 py-1.5 rounded-[6px]"
+                    className="opora-btn bg-[#232323] text-white text-[13px] font-bold px-3.5 py-2 rounded-[8px]"
                   >
                     Написать
                   </button>
@@ -210,27 +267,29 @@ export function ClientView({
             </div>
           )}
 
-          {/* Оранжевая карточка подмены (как на скриншоте) */}
+          {/* Плоская оранжевая карточка подмены */}
           {data.silentOffer && (
-            <div className="-mx-4 bg-[#ff8a1f] text-black px-4 py-4 space-y-3">
+            <div className="surface-orange -mx-4 bg-[#ff8a1f] text-black px-4 py-4 space-y-3">
               <div>
-                <div className="font-extrabold text-lg leading-tight">
+                <div className="opora-h1 text-[20px]">
                   {data.silentOffer.adminName} молчит {data.silentOffer.hoursSilent} ч
                 </div>
-                <p className="text-sm mt-1 leading-snug text-black/85">
+                <p className="text-[14px] mt-1.5 leading-snug text-black">
                   Можно подождать или взять временного админа: ваш основной останется закреплённым.
                 </p>
               </div>
               <div className="grid grid-cols-2 gap-2.5">
                 <button
+                  disabled={submitting}
                   onClick={() => handleFallback("temp")}
-                  className="bg-black text-white font-bold text-sm py-3 rounded-[8px]"
+                  className="opora-btn bg-black text-white font-bold text-[14px] min-h-[50px] rounded-[8px]"
                 >
                   Дать временного
                 </button>
                 <button
+                  disabled={submitting}
                   onClick={() => handleFallback("wait")}
-                  className="border border-black text-black font-bold text-sm py-3 rounded-[8px]"
+                  className="opora-btn border-2 border-black text-black font-bold text-[14px] min-h-[50px] rounded-[8px]"
                 >
                   Подождать {data.silentOffer.adminName}
                 </button>
@@ -238,42 +297,49 @@ export function ClientView({
             </div>
           )}
 
-          {/* Витрина админов (2 колонки) */}
-          <div className="grid grid-cols-2 gap-3 pt-1">
-            {filteredCatalog.map((adm: any) => (
-              <button
-                key={adm.id}
-                onClick={() => startOrder(adm.category, adm.id, false)}
-                className="text-left group space-y-2"
-              >
-                <div className="relative">
-                  <AvatarSmiley src={adm.avatarUrl} name={adm.name} size="card" rounded="card" />
-                  <span className="absolute bottom-2 right-2 bg-black/80 text-white text-xs font-semibold px-2 py-0.5 rounded-[6px]">
-                    {adm.load} из {adm.maxClients}
-                  </span>
-                </div>
-                <div>
-                  <div className="flex items-center gap-1 font-bold text-[15px]">
-                    <span>{adm.name}</span>
-                    <BadgeCheck className="w-4 h-4 text-[#ff8a1f] fill-[#ff8a1f] stroke-black" />
-                  </div>
-                  <div className="flex items-center justify-between text-xs text-neutral-400 mt-0.5">
-                    <span>{adm.category === "tarot" ? "Таро" : "Общение"}</span>
-                    <span className="flex items-center gap-0.5 text-neutral-200 font-semibold">
-                      <Star className="w-3.5 h-3.5 text-[#ff8a1f] fill-[#ff8a1f]" />
-                      {Number(adm.rating).toFixed(1).replace(".", ",")}
+          {/* Витрина админов */}
+          {filteredCatalog.length === 0 ? (
+            <div className="py-10 text-center text-[14px] text-[#a6a6a6]">
+              Сейчас в этой категории нет свободных админов.
+            </div>
+          ) : (
+            <div className="grid grid-cols-2 gap-3 pt-1">
+              {filteredCatalog.map((adm: any) => (
+                <button
+                  key={adm.id}
+                  disabled={submitting}
+                  onClick={() => startOrder(adm.category, adm.id, false)}
+                  className="opora-btn text-left space-y-2"
+                >
+                  <div className="relative">
+                    <AvatarSmiley src={adm.avatarUrl} name={adm.name} size="card" rounded="card" />
+                    <span className="absolute bottom-2 right-2 bg-black text-white font-mono tabular-nums text-[12px] font-bold px-2 py-0.5 rounded-[6px] border border-[#303030]">
+                      {adm.load} из {adm.maxClients}
                     </span>
                   </div>
-                </div>
-              </button>
-            ))}
-          </div>
+                  <div>
+                    <div className="flex items-center gap-1 font-bold text-[15px]">
+                      <span>{adm.name}</span>
+                      <BadgeCheck className="w-4 h-4 text-[#ff8a1f] fill-[#ff8a1f] stroke-black" />
+                    </div>
+                    <div className="flex items-center justify-between text-[13px] text-[#a6a6a6] mt-0.5">
+                      <span>{adm.category === "tarot" ? "Таро" : "Общение"}</span>
+                      <span className="flex items-center gap-0.5 text-white font-mono tabular-nums font-bold">
+                        <Star className="w-3.5 h-3.5 text-[#ff8a1f] fill-[#ff8a1f]" />
+                        {Number(adm.rating).toFixed(1).replace(".", ",")}
+                      </span>
+                    </div>
+                  </div>
+                </button>
+              ))}
+            </div>
+          )}
         </div>
       )}
 
       {/* ВКЛАДКА 2: ОЦЕНКА */}
       {tab === "rate" && (
-        <div className="px-4 pt-2 text-center space-y-5">
+        <div key="tab-rate" className="px-4 pt-3 text-center space-y-4 m-in">
           <AvatarSmiley
             src={data.unratedOrder?.main_avatar}
             name={data.unratedOrder?.main_name || mainPin?.name || "Админ"}
@@ -281,127 +347,155 @@ export function ClientView({
             rounded="card"
           />
 
-          <div className="space-y-1">
-            <div className="text-sm font-bold text-neutral-300">
+          <div className="space-y-1.5">
+            <div className="text-[14px] font-bold text-[#a6a6a6]">
               {data.unratedOrder?.main_name || mainPin?.name || "Ваш собеседник"}
             </div>
-            <h1 className="text-3xl font-extrabold leading-tight">
+            <h1 className="opora-h1 text-[30px]">
               Как прошло
               <br />
               общение?
             </h1>
           </div>
 
-          {/* 5 звёзд для основного */}
-          <div className="flex items-center justify-center gap-2">
-            {[1, 2, 3, 4, 5].map((n) => (
-              <button key={n} onClick={() => setStarsMain(n)} className="active:scale-90 transition">
-                <Star
-                  className={`w-12 h-12 ${
-                    n <= starsMain ? "text-[#ff8a1f] fill-[#ff8a1f]" : "text-neutral-700"
-                  }`}
-                />
-              </button>
+          <div role="radiogroup" aria-label="Оценка общения" className="flex items-start justify-center gap-1.5 pt-1">
+            {[1, 2, 3, 4, 5].map((n, idx) => (
+              <DrippingStar
+                key={n}
+                index={idx}
+                filled={n <= starsMain}
+                waveKey={waveKey}
+                size="lg"
+                onClick={() => {
+                  playBlip("star");
+                  (window as any).Telegram?.WebApp?.HapticFeedback?.impactOccurred?.("medium");
+                  setStarsMain(n);
+                  setWaveKey((k) => k + 1);
+                }}
+              />
             ))}
           </div>
 
-          <div className="text-base font-bold">{STAR_CAPTIONS[starsMain]}</div>
+          <div key={starsMain} aria-live="polite" className="text-[16px] font-bold m-in-fast">
+            {STAR_CAPTIONS[starsMain]}
+          </div>
 
-          {/* Если вели вдвоём — отдельный блок оценки временного админа */}
           {data.unratedOrder?.temp_name && (
-            <div className="bg-[#141414] border border-[#242424] rounded-[8px] p-4 space-y-2">
-              <div className="text-xs text-neutral-400">
+            <div className="bg-[#161616] border border-[#303030] rounded-[8px] p-4 space-y-2">
+              <div className="text-[13px] text-[#a6a6a6]">
                 Временный админ на подмене: <strong className="text-white">{data.unratedOrder.temp_name}</strong>
               </div>
-              <div className="flex items-center justify-center gap-1.5">
-                {[1, 2, 3, 4, 5].map((n) => (
-                  <button key={n} onClick={() => setStarsTemp(n)}>
-                    <Star
-                      className={`w-8 h-8 ${
-                        n <= starsTemp ? "text-[#ff8a1f] fill-[#ff8a1f]" : "text-neutral-700"
-                      }`}
-                    />
-                  </button>
+              <div className="flex items-start justify-center gap-1">
+                {[1, 2, 3, 4, 5].map((n, idx) => (
+                  <DrippingStar
+                    key={n}
+                    index={idx}
+                    filled={n <= starsTemp}
+                    waveKey={waveKey}
+                    size="md"
+                    onClick={() => {
+                      playBlip("star");
+                      setStarsTemp(n);
+                    }}
+                  />
                 ))}
               </div>
             </div>
           )}
 
           <button
+            disabled={submitting}
             onClick={submitRating}
-            className="w-full bg-[#ff8a1f] text-black font-extrabold text-base py-3.5 rounded-[8px] active:scale-[0.99] transition"
+            className="opora-btn surface-orange w-full bg-[#ff8a1f] text-black font-black text-[16px] min-h-[52px] rounded-[8px]"
           >
-            ОК
+            {submitting ? "Отправляем..." : "ОК"}
           </button>
         </div>
       )}
 
       {/* ВКЛАДКА 3: ОГОНЁК */}
       {tab === "streak" && (
-        <div className="px-4 pt-4 space-y-6">
+        <div key="tab-streak" className="px-4 pt-4 space-y-6 m-in">
           <div className="flex flex-col items-center text-center">
-            <svg viewBox="0 0 120 140" className="w-24 h-28">
-              <path d="M64 6 C100 45, 115 88, 86 122 C60 142, 22 126, 20 88 C18 62, 38 44, 42 26 C46 44, 58 28, 64 6 Z" fill="#ff5e00" />
-              <path d="M62 42 C82 68, 90 95, 74 118 C58 132, 38 120, 38 96 C38 76, 52 60, 62 42 Z" fill="#ff991f" />
-              <path d="M60 76 C70 90, 72 108, 60 120 C48 112, 48 94, 60 76 Z" fill="#fff4d2" />
+            {/* 3 плоских слоя пламени; при 0 дней — погашенный (grayscale + brightness 0.5, без анимации) */}
+            <svg
+              viewBox="0 0 120 140"
+              className={`w-24 h-28 overflow-visible ${streakCount === 0 ? "flame-extinguished" : ""}`}
+            >
+              <path
+                d="M64 6 C100 45, 115 88, 86 122 C60 142, 22 126, 20 88 C18 62, 38 44, 42 26 C46 44, 58 28, 64 6 Z"
+                fill="#d95800"
+                className="flame-layer-1"
+              />
+              <path
+                d="M62 42 C82 68, 90 95, 74 118 C58 132, 38 120, 38 96 C38 76, 52 60, 62 42 Z"
+                fill="#ff8a1f"
+                className="flame-layer-2"
+              />
+              <path
+                d="M60 76 C70 90, 72 108, 60 120 C48 112, 48 94, 60 76 Z"
+                fill="#fff2cc"
+                className="flame-layer-3"
+              />
             </svg>
 
             <div className="flex items-baseline gap-2 mt-2">
-              <span className="text-5xl font-black tracking-tight">{data.streak?.currentDays ?? 0}</span>
-              <span className="text-xl font-extrabold">дней подряд</span>
+              <span className="opora-h1 text-[52px] font-mono tabular-nums">{streakCount}</span>
+              <span className="opora-h1 text-[22px]">
+                {pluralRu(streakCount, "день", "дня", "дней")} подряд
+              </span>
             </div>
-            <div className="text-sm text-neutral-400 mt-1">
+            <div className="text-[14px] text-[#a6a6a6] mt-1">
               {data.streak ? `Вы и ${data.streak.adminName}` : "Начните диалог, чтобы зажечь огонёк"}
             </div>
           </div>
 
-          {/* 7 дней недели */}
           <div className="grid grid-cols-7 gap-1.5">
             {WEEK_DAYS.map((day, idx) => {
-              const record = data.streak?.days?.[idx];
-              const isToday = idx === new Date().getDay();
+              const d = new Date(weekStart);
+              d.setDate(weekStart.getDate() + idx);
+              const dateKey = d.toISOString().slice(0, 10);
+              const st = streakMap.get(dateKey);
+              const isToday = idx === today.getDay();
               return (
                 <div key={day} className="flex flex-col items-center gap-1.5">
                   <div
                     className={`w-10 h-10 rounded-[8px] flex items-center justify-center ${
-                      isToday
-                        ? "border-2 border-[#ff8a1f] bg-black"
-                        : "bg-[#161616]"
+                      isToday ? "border-2 border-[#ff8a1f] bg-black" : "bg-[#161616]"
                     }`}
                   >
-                    {record?.status === "paused" ? (
-                      <Snowflake className="w-4 h-4 text-neutral-300" />
-                    ) : record?.status === "active" ? (
+                    {st === "paused" ? (
+                      <Snowflake className="w-4 h-4 text-white" />
+                    ) : st === "active" ? (
                       <Flame className="w-5 h-5 text-[#ff8a1f] fill-[#ff8a1f]" />
                     ) : null}
                   </div>
-                  <span className="text-xs text-neutral-400">{day}</span>
+                  <span className="text-[13px] text-[#a6a6a6]">{day}</span>
                 </div>
               );
             })}
           </div>
 
-          {/* Награды */}
-          <div className="divide-y divide-[#1d1d1d]">
+          <div className="divide-y divide-[#303030]">
             {[
               { days: 3, title: "Ранний созыв", desc: "Заказ уходит админам первым в очереди" },
               { days: 7, title: "Свой админ", desc: "Можно выбрать собеседника, даже когда включён общий созыв" },
               { days: 14, title: "Карта дня", desc: "Одна карта от админа таро бесплатно" },
               { days: 30, title: "Наушники для Капли", desc: "Редкая вещь питомцу и золотая тема в группе" },
             ].map((reward) => {
-              const unlocked = (data.streak?.currentDays ?? 0) >= reward.days;
+              const unlocked = streakCount >= reward.days;
               return (
                 <div key={reward.days} className="py-3 flex items-start gap-3">
                   <div
-                    className={`w-8 h-8 rounded-[6px] shrink-0 flex items-center justify-center font-bold text-xs ${
-                      unlocked ? "bg-[#ff8a1f] text-black" : "bg-[#1d1d1d] text-neutral-400"
+                    className={`w-8 h-8 rounded-[6px] shrink-0 flex items-center justify-center font-bold font-mono text-[13px] ${
+                      unlocked ? "bg-[#ff8a1f] text-black reward-badge-on" : "bg-[#232323] text-[#a6a6a6]"
                     }`}
                   >
                     {unlocked ? <Check className="w-4 h-4 stroke-[3]" /> : reward.days}
                   </div>
                   <div>
-                    <div className="font-bold text-sm">{reward.title}</div>
-                    <div className="text-xs text-neutral-400 mt-0.5">{reward.desc}</div>
+                    <div className="font-bold text-[15px]">{reward.title}</div>
+                    <div className="text-[13px] text-[#a6a6a6] mt-0.5">{reward.desc}</div>
                   </div>
                 </div>
               );
@@ -409,13 +503,14 @@ export function ClientView({
           </div>
 
           <button
+            disabled={submitting}
             onClick={() => startOrder(mainPin?.category || "chat", mainPin ? Number(mainPin.admin_id) : undefined, Boolean(mainPin))}
-            className="w-full bg-[#ff8a1f] text-black font-extrabold py-3.5 rounded-[8px]"
+            className="opora-btn surface-orange w-full bg-[#ff8a1f] text-black font-black min-h-[52px] rounded-[8px]"
           >
             Написать и продлить
           </button>
 
-          <div className="text-center text-xs text-neutral-400">
+          <div className="text-center text-[13px] text-[#a6a6a6] font-mono tabular-nums">
             Пауз в запасе: {data.streak?.pausesLeft ?? 1}
           </div>
         </div>
@@ -425,9 +520,10 @@ export function ClientView({
       {tab === "pet" && (
         <PetView
           pet={data.pet}
+          onNotify={onNotify}
           onCare={async (petId, action) => {
-            await apiFetch("/api/pet", { method: "POST", body: JSON.stringify({ petId, action }) });
-            await onReload();
+            const res = await apiFetch("/api/pet", { method: "POST", body: JSON.stringify({ petId, action }) });
+            if (res.pet) onMutateData((prev) => ({ ...prev, pet: res.pet }));
           }}
         />
       )}
@@ -437,7 +533,7 @@ export function ClientView({
         onChange={setTab}
         items={[
           { id: "admins", label: "Админы", icon: <Home className="w-5 h-5" /> },
-          { id: "rate", label: "Оценка", icon: <Star className="w-5 h-5" /> },
+          { id: "rate", label: "Оценка", icon: <Star className="w-5 h-5" />, badge: data.unratedOrder ? 1 : 0 },
           { id: "streak", label: "Огонёк", icon: <Flame className="w-5 h-5" /> },
           { id: "pet", label: "Капля", icon: <Droplet className="w-5 h-5" /> },
         ]}
