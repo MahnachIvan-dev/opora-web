@@ -4,6 +4,8 @@ import { getPool } from "@/lib/db";
 import { callBotInternal } from "@/lib/botClient";
 import { emitEvent } from "@/lib/audit";
 
+export const dynamic = "force-dynamic";
+
 export async function POST(req: NextRequest) {
   const auth = await authenticateRequest(req);
   if (!auth) return NextResponse.json({ error: "Нет авторизации" }, { status: 401 });
