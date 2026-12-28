@@ -4,6 +4,7 @@ const { Pool } = pg;
 
 declare global {
   var __oporaWebPool: pg.Pool | undefined;
+  var __oporaWebSchemaReady: boolean | undefined;
 }
 
 export function getPool(): pg.Pool {
@@ -16,17 +17,34 @@ export function getPool(): pg.Pool {
       connectionString: cs,
       max: 5,
       idleTimeoutMillis: 20_000,
+      connectionTimeoutMillis: 8_000,
       ssl: cs.includes("supabase") || cs.includes("neon") ? { rejectUnauthorized: false } : undefined,
     });
   }
   return globalThis.__oporaWebPool;
 }
 
+export async function ensureWebSchema() {
+  if (globalThis.__oporaWebSchemaReady) return;
+  const pool = getPool();
+  await pool.query(`
+    ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS call_interval_sec INT NOT NULL DEFAULT 60;
+    ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS owner_takes_orders BOOLEAN NOT NULL DEFAULT TRUE;
+    ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS snow_enabled BOOLEAN NOT NULL DEFAULT TRUE;
+    ALTER TABLE admins ADD COLUMN IF NOT EXISTS avatar_data_url TEXT;
+    ALTER TABLE orders ADD COLUMN IF NOT EXISTS awaiting_review BOOLEAN NOT NULL DEFAULT FALSE;
+  `).catch(() => {});
+  globalThis.__oporaWebSchemaReady = true;
+}
+
 export async function ensureSettingsRow() {
+  await ensureWebSchema();
   const pool = getPool();
   const ownerId = Number(process.env.OWNER_TELEGRAM_ID || 100000001);
   await pool.query(
-    `INSERT INTO app_settings (id, owner_id) VALUES (1, $1) ON CONFLICT (id) DO NOTHING`,
+    `INSERT INTO app_settings (id, owner_id, call_interval_sec, owner_takes_orders, snow_enabled)
+     VALUES (1, $1, 60, TRUE, TRUE)
+     ON CONFLICT (id) DO NOTHING`,
     [ownerId]
   );
   const { rows } = await pool.query("SELECT * FROM app_settings WHERE id = 1");

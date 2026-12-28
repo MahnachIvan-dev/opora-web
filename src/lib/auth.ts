@@ -13,7 +13,10 @@ export interface AuthContext {
   isOwner: boolean;
 }
 
-function verifyTelegramInitData(initData: string, botToken: string): { id: number; first_name?: string; username?: string } | null {
+function verifyTelegramInitData(
+  initData: string,
+  botToken: string
+): { id: number; first_name?: string; username?: string } | null {
   if (!initData || !botToken) return null;
   const params = new URLSearchParams(initData);
   const hash = params.get("hash");
@@ -35,7 +38,6 @@ function verifyTelegramInitData(initData: string, botToken: string): { id: numbe
     return null;
   }
 
-  // Проверяем свежесть auth_date (не старше 24 часов)
   const authDate = Number(params.get("auth_date") || 0);
   if (authDate > 0 && Math.floor(Date.now() / 1000) - authDate > 86400) {
     return null;
@@ -61,7 +63,7 @@ export async function authenticateRequest(req: NextRequest): Promise<AuthContext
     let mockId = Number(process.env.DEV_MOCK_USER_ID || 100000001);
     if (devRole === "admin") mockId = 200000001;
     if (devRole === "client") mockId = 300000001;
-    tgUser = { id: mockId, first_name: devRole === "client" ? "Кирилл" : "Dev", username: "dev_user" };
+    tgUser = { id: mockId, first_name: devRole === "client" ? "Кирилл" : "Владелец", username: "dev_user" };
   }
 
   if (!tgUser?.id) return null;
@@ -79,20 +81,39 @@ export async function authenticateRequest(req: NextRequest): Promise<AuthContext
   );
 
   const isOwner = Number(settings.owner_id) === Number(tgUser.id);
+
+  // Если владелец зашёл в мини-приложение — гарантируем, что у него есть админ-запись (он тоже может принимать заказы!)
+  if (isOwner) {
+    const ownerTag = tgUser.username ? `@${tgUser.username}` : `@owner_${tgUser.id}`;
+    await pool.query(
+      `INSERT INTO admins (telegram_id, display_name, tag, category, max_clients, is_active)
+       VALUES ($1, $2, $3, 'chat', $4, $5)
+       ON CONFLICT (telegram_id) DO NOTHING`,
+      [tgUser.id, tgUser.first_name || "Владелец", ownerTag, settings.default_max_clients ?? 2, settings.owner_takes_orders ?? true]
+    );
+    await pool.query(
+      `INSERT INTO pets (owner_telegram_id) VALUES ($1) ON CONFLICT (owner_telegram_id) DO NOTHING`,
+      [tgUser.id]
+    );
+  }
+
   const { rows: admRows } = await pool.query(
     "SELECT 1 FROM admins WHERE telegram_id = $1 AND is_active = TRUE",
     [tgUser.id]
   );
-  const isAdmin = admRows.length > 0;
+  const isAdmin = admRows.length > 0 || isOwner;
 
   let role: UserRole = "client";
   if (isOwner) role = "owner";
   else if (isAdmin) role = "admin";
 
-  // В dev-режиме позволяем переключать роль для просмотра всех интерфейсов
-  const devOverride = req.headers.get("x-dev-role") as UserRole | null;
-  if (process.env.DEV_AUTH_BYPASS === "true" && process.env.NODE_ENV !== "production" && devOverride) {
-    if (["client", "admin", "owner"].includes(devOverride)) {
+  // Владелец может переключать вид между Владелец / Админ / Клиент (чтобы принимать заказы и проверять витрину)
+  const requestedView = req.headers.get("x-view-mode") as UserRole | null;
+  if (isOwner && requestedView && ["owner", "admin", "client"].includes(requestedView)) {
+    role = requestedView;
+  } else if (process.env.DEV_AUTH_BYPASS === "true" && process.env.NODE_ENV !== "production") {
+    const devOverride = req.headers.get("x-dev-role") as UserRole | null;
+    if (devOverride && ["client", "admin", "owner"].includes(devOverride)) {
       role = devOverride;
     }
   }
@@ -102,7 +123,7 @@ export async function authenticateRequest(req: NextRequest): Promise<AuthContext
     firstName: tgUser.first_name ?? "Пользователь",
     username: tgUser.username ?? null,
     role,
-    isAdmin: isAdmin || role === "admin",
-    isOwner: isOwner || role === "owner",
+    isAdmin,
+    isOwner,
   };
 }
