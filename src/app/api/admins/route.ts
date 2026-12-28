@@ -3,6 +3,8 @@ import { authenticateRequest } from "@/lib/auth";
 import { getPool, ensureSettingsRow } from "@/lib/db";
 import { emitEvent, logAudit } from "@/lib/audit";
 
+export const dynamic = "force-dynamic";
+
 export async function POST(req: NextRequest) {
   const auth = await authenticateRequest(req);
   if (!auth?.isOwner) return NextResponse.json({ error: "Доступно только владельцу" }, { status: 403 });
@@ -33,14 +35,39 @@ export async function POST(req: NextRequest) {
     [telegramId, displayName, tag, category, settings.default_max_clients]
   );
 
-  await pool.query(
-    `INSERT INTO pets (owner_telegram_id) VALUES ($1) ON CONFLICT (owner_telegram_id) DO NOTHING`,
-    [telegramId]
-  );
+  await pool.query(`INSERT INTO pets (owner_telegram_id) VALUES ($1) ON CONFLICT (owner_telegram_id) DO NOTHING`, [telegramId]);
 
   await logAudit(auth.telegramId, "owner", "admin.added", "admin", telegramId, { displayName, tag, category });
   await emitEvent("admin.updated", "all", { adminId: telegramId });
 
+  return NextResponse.json({ ok: true });
+}
+
+export async function PUT(req: NextRequest) {
+  const auth = await authenticateRequest(req);
+  if (!auth?.isOwner) return NextResponse.json({ error: "Доступно только владельцу" }, { status: 403 });
+
+  const body = await req.json().catch(() => ({}));
+  const adminId = Number(body.telegramId);
+  if (!adminId) return NextResponse.json({ error: "Не указан ID" }, { status: 400 });
+
+  const pool = getPool();
+  if (body.category && ["chat", "tarot"].includes(body.category)) {
+    await pool.query("UPDATE admins SET category = $2 WHERE telegram_id = $1", [adminId, body.category]);
+  }
+  if (body.maxClients != null) {
+    const mc = Math.min(50, Math.max(1, Number(body.maxClients)));
+    await pool.query("UPDATE admins SET max_clients = $2 WHERE telegram_id = $1", [adminId, mc]);
+  }
+  if (body.displayName) {
+    await pool.query("UPDATE admins SET display_name = $2 WHERE telegram_id = $1", [
+      adminId,
+      String(body.displayName).trim().slice(0, 50),
+    ]);
+  }
+
+  await logAudit(auth.telegramId, "owner", "admin.edited", "admin", adminId, body);
+  await emitEvent("admin.updated", "all", { adminId });
   return NextResponse.json({ ok: true });
 }
 
