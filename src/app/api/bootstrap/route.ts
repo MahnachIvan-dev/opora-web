@@ -3,6 +3,8 @@ import { authenticateRequest } from "@/lib/auth";
 import { getPool, ensureSettingsRow } from "@/lib/db";
 import { applyDecay } from "@/lib/pet";
 
+export const dynamic = "force-dynamic";
+
 export async function GET(req: NextRequest) {
   const auth = await authenticateRequest(req);
   if (!auth) {
@@ -13,7 +15,6 @@ export async function GET(req: NextRequest) {
   const settings = await ensureSettingsRow();
   const petInviteToken = req.nextUrl.searchParams.get("petToken");
 
-  // 1. Витрина админов (публичные поля: имя, категория, загрузка, рейтинг, аватар — БЕЗ личного профиля/ID для клиента)
   const { rows: adminsRaw } = await pool.query(
     `
     SELECT a.telegram_id, a.display_name, a.tag, a.category, a.max_clients,
@@ -46,15 +47,13 @@ export async function GET(req: NextRequest) {
     rating: a.rating ? Number(a.rating) : 5.0,
     onVacation: Boolean(a.on_vacation),
     avatarUrl: a.avatar_data_url || null,
-    // tag виден только админу/владельцу (п. 12 ТЗ)
+    isOwnerAccount: Number(a.telegram_id) === Number(settings.owner_id),
     tag: auth.role !== "client" ? a.tag : undefined,
   }));
 
-  // 2. Данные клиента
-  const { rows: userRow } = await pool.query(
-    "SELECT anonymous_mode, created_at FROM users WHERE telegram_id = $1",
-    [auth.telegramId]
-  );
+  const { rows: userRow } = await pool.query("SELECT anonymous_mode, created_at FROM users WHERE telegram_id = $1", [
+    auth.telegramId,
+  ]);
 
   const { rows: pinnedAdmins } = await pool.query(
     `SELECT ca.role, ca.created_at, a.telegram_id AS admin_id, a.display_name AS name,
@@ -66,7 +65,6 @@ export async function GET(req: NextRequest) {
     [auth.telegramId]
   );
 
-  // Активный заказ и состояние тишины / подмены
   const { rows: activeOrders } = await pool.query(
     `SELECT o.id, o.status, o.category, o.main_admin_id, o.temp_admin_id,
             o.last_client_message_at, o.last_admin_message_at, o.quiet_notified_at, o.wait_until,
@@ -97,7 +95,6 @@ export async function GET(req: NextRequest) {
     }
   }
 
-  // Последний закрытый заказ без оценки
   const { rows: unratedRows } = await pool.query(
     `SELECT o.id, am.display_name AS main_name, am.avatar_data_url AS main_avatar,
             atemp.display_name AS temp_name, atemp.avatar_data_url AS temp_avatar
@@ -110,7 +107,6 @@ export async function GET(req: NextRequest) {
     [auth.telegramId]
   );
 
-  // Огонёк клиента
   const { rows: streakRows } = await pool.query(
     `SELECT s.*, a.display_name AS admin_name
      FROM streaks s
@@ -123,13 +119,12 @@ export async function GET(req: NextRequest) {
   if (streakRows[0]) {
     const { rows: sd } = await pool.query(
       `SELECT to_char(day_date, 'YYYY-MM-DD') AS day_date, status
-       FROM streak_days WHERE streak_id = $1 AND day_date >= CURRENT_DATE - INTERVAL '6 days'`,
+       FROM streak_days WHERE streak_id = $1 AND day_date >= CURRENT_DATE - INTERVAL '10 days'`,
       [streakRows[0].id]
     );
     streakDays = sd;
   }
 
-  // Питомец (свой для админа/владельца, либо по приглашению, либо питомца основного админа)
   let petRow: any = null;
   if (auth.role !== "client") {
     await pool.query("INSERT INTO pets (owner_telegram_id) VALUES ($1) ON CONFLICT DO NOTHING", [auth.telegramId]);
@@ -160,9 +155,8 @@ export async function GET(req: NextRequest) {
       }
     : null;
 
-  // 3. Данные админа
   let adminData: any = null;
-  if (auth.isAdmin || auth.role === "admin") {
+  if (auth.isAdmin || auth.isOwner) {
     const { rows: meRows } = await pool.query(
       `SELECT a.*,
          (SELECT ROUND(AVG(r.stars)::numeric, 1) FROM order_ratings r WHERE r.admin_id = a.telegram_id AND r.admin_role = 'main') AS rating
@@ -174,6 +168,20 @@ export async function GET(req: NextRequest) {
        FROM admin_vacations WHERE admin_id = $1 AND vacation_date >= date_trunc('month', CURRENT_DATE)`,
       [auth.telegramId]
     );
+    const { rows: chatRows } = await pool.query(
+      `
+      SELECT o.id, o.status, o.category, o.is_anonymous, o.last_message_preview,
+             o.created_at, o.updated_at, o.topic_id, o.group_chat_id,
+             u.first_name
+      FROM orders o
+      JOIN users u ON u.telegram_id = o.client_id
+      WHERE (o.main_admin_id = $1 OR o.temp_admin_id = $1)
+        AND o.status IN ('active', 'close_requested')
+      ORDER BY CASE WHEN o.status = 'close_requested' THEN 0 ELSE 1 END, o.updated_at DESC
+      `,
+      [auth.telegramId]
+    );
+
     adminData = {
       profile: meRows[0]
         ? {
@@ -186,6 +194,14 @@ export async function GET(req: NextRequest) {
             greetingText: meRows[0].greeting_text || "Приветствие ещё не задано. Отправьте /greeting в личке бота.",
           }
         : null,
+      chats: chatRows.map((r) => ({
+        id: Number(r.id),
+        status: r.status,
+        category: r.category,
+        label: r.is_anonymous ? `Аноним ${r.id}` : `${r.first_name || "Клиент"} ${r.id}`,
+        preview: r.last_message_preview || "Диалог открыт",
+        minutesAgo: Math.max(1, Math.floor((Date.now() - new Date(r.updated_at).getTime()) / 60_000)),
+      })),
       vacations: vacRows,
       vacationLimits: {
         currentMonth: Number(settings.vacation_days_current_month),
@@ -194,10 +210,8 @@ export async function GET(req: NextRequest) {
     };
   }
 
-  // 4. Данные владельца
   let ownerData: any = null;
-  if (auth.isOwner || auth.role === "owner") {
-    // Сводка по дням за последние 14 дней
+  if (auth.isOwner) {
     const { rows: daily } = await pool.query(
       `SELECT to_char(d::date, 'YYYY-MM-DD') AS day,
               COUNT(o.id) FILTER (WHERE o.category = 'chat')::int AS chat_count,
@@ -227,7 +241,6 @@ export async function GET(req: NextRequest) {
        ORDER BY r.created_at DESC LIMIT 8`
     );
 
-    // Постоянные клиенты
     const { rows: regularClients } = await pool.query(
       `SELECT u.telegram_id AS client_id, COALESCE(u.first_name, 'Клиент') AS client_name,
               GREATEST(1, EXTRACT(MONTH FROM age(NOW(), u.created_at))::int) AS months_with_us,
@@ -284,25 +297,29 @@ export async function GET(req: NextRequest) {
     };
   }
 
-  return NextResponse.json({
-    me: auth,
-    anonymous: userRow[0]?.anonymous_mode ?? true,
-    catalog,
-    pinnedAdmins,
-    activeOrder,
-    silentOffer,
-    unratedOrder: unratedRows[0] || null,
-    streak: streakRows[0]
-      ? {
-          currentDays: Number(streakRows[0].current_days),
-          pausesLeft: Number(streakRows[0].pauses_left),
-          adminName: streakRows[0].admin_name,
-          days: streakDays,
-        }
-      : null,
-    pet,
-    adminData,
-    ownerData,
-    devBypass: process.env.DEV_AUTH_BYPASS === "true" && process.env.NODE_ENV !== "production",
-  });
+  return NextResponse.json(
+    {
+      me: auth,
+      snowEnabled: Boolean(settings.snow_enabled ?? true),
+      anonymous: userRow[0]?.anonymous_mode ?? true,
+      catalog,
+      pinnedAdmins,
+      activeOrder,
+      silentOffer,
+      unratedOrder: unratedRows[0] || null,
+      streak: streakRows[0]
+        ? {
+            currentDays: Number(streakRows[0].current_days),
+            pausesLeft: Number(streakRows[0].pauses_left),
+            adminName: streakRows[0].admin_name,
+            days: streakDays,
+          }
+        : null,
+      pet,
+      adminData,
+      ownerData,
+      devBypass: process.env.DEV_AUTH_BYPASS === "true" && process.env.NODE_ENV !== "production",
+    },
+    { headers: { "Cache-Control": "no-store, max-age=0" } }
+  );
 }
