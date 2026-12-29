@@ -45,7 +45,10 @@ export async function POST(req: NextRequest) {
   }
 
   await emitEvent("order.rated", "owner", { orderId });
-  await callBotInternal("/internal/rated", { clientId: auth.telegramId, orderId }).catch(() => {});
+  const botRes = await callBotInternal("/internal/rated", { clientId: auth.telegramId, orderId }).catch(() => null);
+  if (!botRes) {
+    await emitEvent("order.rated_web", "client", { clientId: auth.telegramId, orderId }, auth.telegramId);
+  }
 
   return NextResponse.json({ ok: true });
 }
