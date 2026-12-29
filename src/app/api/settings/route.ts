@@ -3,13 +3,15 @@ import { authenticateRequest } from "@/lib/auth";
 import { getPool, ensureSettingsRow } from "@/lib/db";
 import { emitEvent, logAudit } from "@/lib/audit";
 
+export const dynamic = "force-dynamic";
+
 export async function GET(req: NextRequest) {
   const auth = await authenticateRequest(req);
   if (!auth) return NextResponse.json({ error: "Нет авторизации" }, { status: 401 });
   if (!auth.isOwner) return NextResponse.json({ error: "Доступно только владельцу" }, { status: 403 });
 
   const settings = await ensureSettingsRow();
-  return NextResponse.json({ settings });
+  return NextResponse.json({ settings }, { headers: { "Cache-Control": "no-store" } });
 }
 
 export async function PUT(req: NextRequest) {
@@ -22,11 +24,21 @@ export async function PUT(req: NextRequest) {
 
   const callMode = body.call_mode === "choose" ? "choose" : body.call_mode === "all" ? "all" : current.call_mode;
   const callCount = body.call_count != null ? Math.min(20, Math.max(1, Number(body.call_count))) : current.call_count;
+  const callIntervalSec =
+    body.call_interval_sec != null
+      ? Math.min(1800, Math.max(15, Number(body.call_interval_sec)))
+      : Number(current.call_interval_sec ?? 60);
   const defaultMaxClients =
-    body.default_max_clients != null ? Math.min(50, Math.max(1, Number(body.default_max_clients))) : current.default_max_clients;
+    body.default_max_clients != null
+      ? Math.min(50, Math.max(1, Number(body.default_max_clients)))
+      : current.default_max_clients;
   const quietHours = body.quiet_hours != null ? Math.min(168, Math.max(1, Number(body.quiet_hours))) : current.quiet_hours;
   const fallbackMode =
     body.fallback_mode === "call" ? "call" : body.fallback_mode === "offer" ? "offer" : current.fallback_mode;
+  const ownerTakesOrders =
+    body.owner_takes_orders != null ? Boolean(body.owner_takes_orders) : Boolean(current.owner_takes_orders ?? true);
+  const snowEnabled =
+    body.snow_enabled != null ? Boolean(body.snow_enabled) : Boolean(current.snow_enabled ?? true);
   const vacCurr =
     body.vacation_days_current_month != null
       ? Math.min(31, Math.max(0, Number(body.vacation_days_current_month)))
@@ -41,19 +53,24 @@ export async function PUT(req: NextRequest) {
     `UPDATE app_settings
      SET call_mode = $1,
          call_count = $2,
-         default_max_clients = $3,
-         quiet_hours = $4,
-         fallback_mode = $5,
-         vacation_days_current_month = $6,
-         vacation_days_next_month = $7
+         call_interval_sec = $3,
+         default_max_clients = $4,
+         quiet_hours = $5,
+         fallback_mode = $6,
+         owner_takes_orders = $7,
+         snow_enabled = $8,
+         vacation_days_current_month = $9,
+         vacation_days_next_month = $10
      WHERE id = 1
      RETURNING *`,
-    [callMode, callCount, defaultMaxClients, quietHours, fallbackMode, vacCurr, vacNext]
+    [callMode, callCount, callIntervalSec, defaultMaxClients, quietHours, fallbackMode, ownerTakesOrders, snowEnabled, vacCurr, vacNext]
   );
 
-  // Обновляем лимит клиентов у активных админов при изменении правила
   if (body.default_max_clients != null) {
     await pool.query("UPDATE admins SET max_clients = $1 WHERE is_active = TRUE", [defaultMaxClients]);
+  }
+  if (body.owner_takes_orders != null) {
+    await pool.query("UPDATE admins SET is_active = $2 WHERE telegram_id = $1", [current.owner_id, ownerTakesOrders]);
   }
 
   await logAudit(auth.telegramId, "owner", "settings.updated", "settings", 1, body);
