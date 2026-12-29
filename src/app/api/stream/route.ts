@@ -18,10 +18,7 @@ export async function GET(req: NextRequest) {
         lastId = Number(rows[0]?.max_id || 0);
       }
 
-      controller.enqueue(encoder.encode(`retry: 1200
-: connected
-
-`));
+      controller.enqueue(encoder.encode("retry: 1200\n: connected\n\n"));
 
       let closed = false;
       req.signal.addEventListener("abort", () => {
@@ -51,11 +48,7 @@ export async function GET(req: NextRequest) {
               createdAt: r.created_at,
             };
             controller.enqueue(
-              encoder.encode(`id: ${lastId}
-event: ${r.event_type}
-data: ${JSON.stringify(data)}
-
-`)
+              encoder.encode(`id: ${lastId}\nevent: ${r.event_type}\ndata: ${JSON.stringify(data)}\n\n`)
             );
           }
         } catch {}
