@@ -39,18 +39,17 @@ export async function POST(req: NextRequest) {
 
   const decayed = applyDecay(pet);
   let { paint, sleep, mood } = decayed;
-  let xp = Number(pet.xp);
+  let xp = Math.min(100, Number(pet.xp));
 
   if (action === "paint") {
     paint = Math.min(100, paint + 25);
-    xp += 10;
+    xp = Math.min(100, xp + 2);
   } else if (action === "sleep") {
     sleep = Math.min(100, sleep + 30);
-    xp += 10;
   } else if (action === "play") {
     mood = Math.min(100, mood + 25);
     sleep = Math.max(0, sleep - 5);
-    xp += 15;
+    xp = Math.min(100, xp + 3);
   }
 
   const stage = computeStage(xp);
@@ -60,7 +59,7 @@ export async function POST(req: NextRequest) {
     [petId, paint, sleep, mood, xp, stage]
   );
 
-  await emitEvent("pet.updated", "all", { petId, stage, paint, sleep, mood });
+  await emitEvent("pet.updated", "all", { petId, stage, paint, sleep, mood, xp });
   return NextResponse.json({
     ok: true,
     pet: {
