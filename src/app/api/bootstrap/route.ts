@@ -283,7 +283,21 @@ export async function GET(req: NextRequest) {
       `SELECT kind, created_at, file_size_bytes FROM backups ORDER BY created_at DESC LIMIT 1`
     );
 
+    const { rows: broadcasts } = await pool.query(
+      `SELECT id, audience, text, status, sent_count, failed_count, created_at
+       FROM broadcasts ORDER BY id DESC LIMIT 10`
+    ).catch(() => ({ rows: [] }));
+
+    const { rows: audCounts } = await pool.query(
+      `SELECT
+         (SELECT COUNT(*)::int FROM users WHERE is_banned = FALSE) AS all_cnt,
+         (SELECT COUNT(DISTINCT client_id)::int FROM streaks WHERE current_days > 0) AS streak_cnt,
+         (SELECT COUNT(*)::int FROM admins WHERE is_active = TRUE) AS admins_cnt`
+    );
+
     ownerData = {
+      broadcasts,
+      audienceCounts: audCounts[0] || { all_cnt: 0, streak_cnt: 0, admins_cnt: 0 },
       settings,
       daily,
       activeNow: summary[0]?.active_now ?? 0,
