@@ -18,7 +18,10 @@ export async function GET(req: NextRequest) {
         lastId = Number(rows[0]?.max_id || 0);
       }
 
-      controller.enqueue(encoder.encode(`: connected\n\n`));
+      controller.enqueue(encoder.encode(`retry: 1200
+: connected
+
+`));
 
       let closed = false;
       req.signal.addEventListener("abort", () => {
@@ -26,14 +29,14 @@ export async function GET(req: NextRequest) {
       });
 
       const started = Date.now();
-      while (!closed && Date.now() - started < 22_000) {
+      while (!closed && Date.now() - started < 24_000) {
         try {
           const { rows } = await pool.query(
             `SELECT id, event_type, target_role, target_telegram_id, payload, created_at
              FROM realtime_events
              WHERE id > $1
              ORDER BY id ASC
-             LIMIT 30`,
+             LIMIT 40`,
             [lastId]
           );
 
@@ -48,11 +51,15 @@ export async function GET(req: NextRequest) {
               createdAt: r.created_at,
             };
             controller.enqueue(
-              encoder.encode(`id: ${lastId}\nevent: ${r.event_type}\ndata: ${JSON.stringify(data)}\n\n`)
+              encoder.encode(`id: ${lastId}
+event: ${r.event_type}
+data: ${JSON.stringify(data)}
+
+`)
             );
           }
         } catch {}
-        await new Promise((r) => setTimeout(r, 2000));
+        await new Promise((r) => setTimeout(r, 450));
       }
 
       try {
