@@ -31,8 +31,35 @@ export async function ensureWebSchema() {
     ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS call_interval_sec INT NOT NULL DEFAULT 60;
     ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS owner_takes_orders BOOLEAN NOT NULL DEFAULT TRUE;
     ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS snow_enabled BOOLEAN NOT NULL DEFAULT TRUE;
+    ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS operator_name TEXT NOT NULL DEFAULT 'Weriti';
+    ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS operator_custom_emoji_id TEXT;
+    ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS operator_emoji_fallback TEXT NOT NULL DEFAULT '✨';
+    ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS bot_welcome_message_id BIGINT;
+    ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS bot_welcome_text TEXT;
+    ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS bot_welcome_entities JSONB;
+    ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS bot_welcome_media_type TEXT;
+    ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS bot_welcome_file_id TEXT;
+    ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS weriti_wait_text TEXT;
+    ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS weriti_connected_text TEXT;
+    ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS weriti_rated_text TEXT;
+    ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS weriti_thanks_text TEXT;
+    ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS crisis_help_text TEXT;
+    ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS streak_pauses_default INT NOT NULL DEFAULT 1;
     ALTER TABLE admins ADD COLUMN IF NOT EXISTS avatar_data_url TEXT;
     ALTER TABLE orders ADD COLUMN IF NOT EXISTS awaiting_review BOOLEAN NOT NULL DEFAULT FALSE;
+
+    CREATE TABLE IF NOT EXISTS broadcasts (
+      id             BIGSERIAL PRIMARY KEY,
+      audience       TEXT NOT NULL CHECK (audience IN ('all', 'streak', 'admins')),
+      text           TEXT NOT NULL,
+      image_data_url TEXT,
+      status         TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'sending', 'sent', 'failed')),
+      sent_count     INT NOT NULL DEFAULT 0,
+      failed_count   INT NOT NULL DEFAULT 0,
+      created_by     BIGINT NOT NULL,
+      created_at     TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      finished_at    TIMESTAMPTZ
+    );
   `).catch(() => {});
   globalThis.__oporaWebSchemaReady = true;
 }
