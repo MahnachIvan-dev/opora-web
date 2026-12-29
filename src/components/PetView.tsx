@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { Moon, Paintbrush, Volleyball, Share2, Check } from "lucide-react";
+import { PetCanvas3D } from "./PetCanvas3D";
 import { playBlip } from "@/lib/sound";
 
 const STAGES = [
@@ -26,6 +27,7 @@ export function PetView({
 }) {
   const [busy, setBusy] = useState(false);
   const [animMode, setAnimMode] = useState<"idle" | "eat" | "hop" | "nap">("idle");
+  const [animTrigger, setAnimTrigger] = useState(0);
   const [inviteLink, setInviteLink] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
 
@@ -47,16 +49,17 @@ export function PetView({
     playBlip("pet");
     (window as any).Telegram?.WebApp?.HapticFeedback?.impactOccurred?.("medium");
     setBusy(true);
+    setAnimTrigger((n) => n + 1);
 
     if (action === "paint") {
       setAnimMode("eat");
-      setTimeout(() => setAnimMode("idle"), 1150);
+      setTimeout(() => setAnimMode("idle"), 1200);
     } else if (action === "play") {
       setAnimMode("hop");
-      setTimeout(() => setAnimMode("idle"), 650);
+      setTimeout(() => setAnimMode("idle"), 680);
     } else if (action === "sleep") {
       setAnimMode("nap");
-      setTimeout(() => setAnimMode("idle"), 2400);
+      setTimeout(() => setAnimMode("idle"), 2600);
     }
 
     try {
@@ -86,96 +89,19 @@ export function PetView({
 
   return (
     <div className="pb-24 m-in">
-      {/* Белый кадр с Каплей; при «Уложить» комната темнеет (раздел 09) */}
+      {/* Белая 3D-сцена Капли; при «Уложить» комната плавно темнеет */}
       <div
         className={`surface-white w-full h-80 flex items-center justify-center relative overflow-hidden transition-colors duration-500 ${
           animMode === "nap" ? "bg-[#232323]" : "bg-white"
         }`}
       >
-        {/* Падающая капля краски при кормлении */}
-        {animMode === "eat" && (
-          <svg viewBox="0 0 40 50" className="w-8 h-10 absolute top-8 z-20 pet-food-drop">
-            <path d="M20 4 C28 18, 34 26, 34 34 C34 42, 28 46, 20 46 C12 46, 6 42, 6 34 C6 26, 12 18, 20 4 Z" fill="#ff8a1f" />
-          </svg>
-        )}
-
-        <svg viewBox="0 0 260 280" className="w-60 h-64">
-          {/* Тень под Каплей */}
-          <ellipse
-            cx="130"
-            cy="254"
-            rx={animMode === "hop" ? 50 : 72}
-            ry="10"
-            fill={animMode === "nap" ? "rgba(0,0,0,0.45)" : "rgba(0,0,0,0.12)"}
-            className="transition-all duration-300"
-          />
-
-          <g
-            className={
-              animMode === "hop" ? "pet-hop-spin" : animMode === "eat" ? "pet-chew" : ""
-            }
-            style={{
-              transform: animMode === "nap" ? "rotate(-8deg) translateY(6px)" : undefined,
-              transformOrigin: "130px 245px",
-              transition: "transform 0.35s cubic-bezier(0.22,1,0.36,1)",
-            }}
-          >
-            {/* 3-слойный огонёк-линогравюра над головой (1.1s / 0.8s / 0.6s) */}
-            <g>
-              <path
-                d="M135 18 C166 54, 178 90, 145 112 C110 115, 95 80, 135 18 Z"
-                fill="#d95800"
-                className="flame-layer-1"
-              />
-              <path
-                d="M136 44 C155 70, 160 92, 142 106 C122 106, 118 85, 136 44 Z"
-                fill="#ff8a1f"
-                className="flame-layer-2"
-              />
-              <path
-                d="M136 68 C146 82, 148 96, 138 103 C128 103, 127 90, 136 68 Z"
-                fill="#fff2cc"
-                className="flame-layer-3"
-              />
-            </g>
-
-            {/* Наушники за 30 дней огонька */}
-            {pet.hasHeadphones && (
-              <g>
-                <path d="M62 175 C62 115, 198 115, 198 175" stroke="#161616" strokeWidth="10" fill="none" strokeLinecap="round" />
-                <rect x="48" y="160" width="22" height="40" rx="8" fill="#161616" stroke="#ff8a1f" strokeWidth="3" />
-                <rect x="190" y="160" width="22" height="40" rx="8" fill="#161616" stroke="#ff8a1f" strokeWidth="3" />
-              </g>
-            )}
-
-            {/* Плоское тело Капли (без декоративных градиентов) */}
-            <path
-              d="M130 95 C148 135, 195 165, 195 200 C195 232, 168 248, 130 248 C92 248, 65 232, 65 200 C65 165, 112 135, 130 95 Z"
-              fill="#ff8a1f"
-            />
-            <ellipse cx="66" cy="202" rx="15" ry="12" fill="#e0720f" />
-            <ellipse cx="194" cy="202" rx="15" ry="12" fill="#e0720f" />
-            <ellipse cx="104" cy="244" rx="17" ry="11" fill="#e0720f" />
-            <ellipse cx="156" cy="244" rx="17" ry="11" fill="#e0720f" />
-            {/* Чёткий блик */}
-            <ellipse cx="102" cy="170" rx="10" ry="20" transform="rotate(-18 102 170)" fill="#ffffff" opacity="0.28" />
-
-            {/* Глаза: моргание раз в 4.4s или закрытые веки во сне (scaleY 0.09) */}
-            <g className={animMode === "nap" ? "pet-eye-closed" : "pet-eye-blink"}>
-              <ellipse cx="107" cy="186" rx="8.5" ry="13" fill="#000000" />
-              <ellipse cx="153" cy="186" rx="8.5" ry="13" fill="#000000" />
-              <circle cx="104" cy="181" r="3" fill="#ffffff" />
-              <circle cx="150" cy="181" r="3" fill="#ffffff" />
-            </g>
-
-            {/* Рот: весёлый или грустный морф (раздел 03) */}
-            {isSad ? (
-              <path d="M114 216 Q130 202 146 216" stroke="#000000" strokeWidth="6" fill="none" strokeLinecap="round" />
-            ) : (
-              <path d="M113 206 Q130 222 147 206" stroke="#000000" strokeWidth="6" fill="none" strokeLinecap="round" />
-            )}
-          </g>
-        </svg>
+        <PetCanvas3D
+          stage={pet.stage}
+          hasHeadphones={pet.hasHeadphones}
+          isSad={isSad}
+          animMode={animMode}
+          animTrigger={animTrigger}
+        />
       </div>
 
       <div className="px-4 pt-5 space-y-5">

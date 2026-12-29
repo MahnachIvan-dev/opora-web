@@ -17,18 +17,17 @@ export function AppShell() {
   const [initialTab, setInitialTab] = useState<string | undefined>(undefined);
   const [soundOn, setSoundOn] = useState<boolean>(false);
 
-  // Логика Сцены 1: держим лоадер минимум 1.7с (кроме prefers-reduced-motion), затем выход 0.7с
   const [minDelayDone, setMinDelayDone] = useState<boolean>(false);
   const [loaderPhase, setLoaderPhase] = useState<"shown" | "exiting" | "hidden">("shown");
   const [loaderProgress, setLoaderProgress] = useState<number>(25);
 
-  // Единый белый тост 2.6с сверху (раздел 10)
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [toastLeaving, setToastLeaving] = useState<boolean>(false);
   const toastTimers = useRef<number[]>([]);
 
   const initDataRef = useRef<string>("");
   const loadingRef = useRef<boolean>(false);
+  const debounceTimer = useRef<number | null>(null);
 
   const notify = useCallback((msg: string) => {
     toastTimers.current.forEach((t) => window.clearTimeout(t));
@@ -91,11 +90,17 @@ export function AppShell() {
     [apiFetch]
   );
 
+  const scheduleFastSync = useCallback(() => {
+    if (debounceTimer.current) window.clearTimeout(debounceTimer.current);
+    debounceTimer.current = window.setTimeout(() => {
+      loadBootstrap(true);
+    }, 120);
+  }, [loadBootstrap]);
+
   const mutateData = useCallback((updater: (prev: any) => any) => {
     setData((prev: any) => (prev ? updater(prev) : prev));
   }, []);
 
-  // Таймер минимального показа смайлика 1.7с (раздел 05)
   useEffect(() => {
     setSoundOn(initSoundPreference());
     const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
@@ -114,7 +119,6 @@ export function AppShell() {
     };
   }, []);
 
-  // Плавный выход лоадера (0.7s, scale 1 -> 1.35) когда данные и минимум 1.7с готовы
   useEffect(() => {
     if (data && minDelayDone && loaderPhase === "shown") {
       const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
@@ -140,7 +144,7 @@ export function AppShell() {
     loadBootstrap(false);
   }, [loadBootstrap]);
 
-  // Живая подписка на SSE + резервный синк
+  // Сверхбыстрая синхронизация: SSE + мгновенный синк при фокусе + лёгкий 3.5с фоллбэк
   useEffect(() => {
     const sseBase = process.env.NEXT_PUBLIC_SSE_URL?.replace(/\/$/, "") || "";
     let es: EventSource | null = null;
@@ -148,6 +152,7 @@ export function AppShell() {
       es = new EventSource(`${sseBase}/api/stream`);
       const refreshEvents = [
         "order.created",
+        "order.created_web",
         "order.updated",
         "order.close_requested",
         "order.closed",
@@ -162,23 +167,32 @@ export function AppShell() {
         "pet.updated",
         "streak.updated",
         "backup.created",
+        "broadcast.updated",
       ];
       for (const ev of refreshEvents) {
-        es.addEventListener(ev, () => loadBootstrap(true));
+        es.addEventListener(ev, scheduleFastSync);
       }
     } catch {}
 
-    const fallbackPoll = setInterval(() => {
+    const onVisible = () => {
+      if (document.visibilityState === "visible") loadBootstrap(true);
+    };
+    window.addEventListener("focus", onVisible);
+    document.addEventListener("visibilitychange", onVisible);
+
+    const fastPoll = setInterval(() => {
       if (document.visibilityState === "visible") {
         loadBootstrap(true);
       }
-    }, 12_000);
+    }, 3_500);
 
     return () => {
       es?.close();
-      clearInterval(fallbackPoll);
+      clearInterval(fastPoll);
+      window.removeEventListener("focus", onVisible);
+      document.removeEventListener("visibilitychange", onVisible);
     };
-  }, [loadBootstrap]);
+  }, [loadBootstrap, scheduleFastSync]);
 
   if (error) {
     return (
