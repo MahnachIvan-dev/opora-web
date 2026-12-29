@@ -26,8 +26,7 @@ export async function GET(req: NextRequest) {
       });
 
       const started = Date.now();
-      // На Vercel держим поток до 25 сек, после чего EventSource автоматически переподключается с Last-Event-ID
-      while (!closed && Date.now() - started < 25_000) {
+      while (!closed && Date.now() - started < 22_000) {
         try {
           const { rows } = await pool.query(
             `SELECT id, event_type, target_role, target_telegram_id, payload, created_at
@@ -52,10 +51,8 @@ export async function GET(req: NextRequest) {
               encoder.encode(`id: ${lastId}\nevent: ${r.event_type}\ndata: ${JSON.stringify(data)}\n\n`)
             );
           }
-        } catch {
-          // Игнорируем разовые сетевые сбои
-        }
-        await new Promise((r) => setTimeout(r, 1500));
+        } catch {}
+        await new Promise((r) => setTimeout(r, 2000));
       }
 
       try {
