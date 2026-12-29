@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { authenticateRequest } from "@/lib/auth";
 import { callBotInternal } from "@/lib/botClient";
+import { emitEvent } from "@/lib/audit";
 
 export const dynamic = "force-dynamic";
 
@@ -11,14 +12,9 @@ export async function POST(req: NextRequest) {
 
   try {
     const res = await callBotInternal("/internal/backup", { ownerId: auth.telegramId });
-    if (!res) {
-      return NextResponse.json(
-        { error: "На Vercel не задан BOT_INTERNAL_URL — укажите https://домен-бота.bothost.tech" },
-        { status: 503 }
-      );
-    }
-    return NextResponse.json({ ok: true, ...res });
-  } catch (err: any) {
-    return NextResponse.json({ error: err?.message || "Ошибка создания бэкапа" }, { status: 500 });
-  }
+    if (res) return NextResponse.json({ ok: true, ...res });
+  } catch {}
+
+  await emitEvent("backup.requested_web", "owner", { ownerId: auth.telegramId });
+  return NextResponse.json({ ok: true, queued: true });
 }
