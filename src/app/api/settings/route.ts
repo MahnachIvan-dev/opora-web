@@ -47,6 +47,36 @@ export async function PUT(req: NextRequest) {
     body.vacation_days_next_month != null
       ? Math.min(31, Math.max(0, Number(body.vacation_days_next_month)))
       : current.vacation_days_next_month;
+  const streakPauses =
+    body.streak_pauses_default != null
+      ? Math.min(10, Math.max(0, Number(body.streak_pauses_default)))
+      : Number(current.streak_pauses_default ?? 1);
+
+  const operatorName =
+    body.operator_name != null ? String(body.operator_name).trim().slice(0, 40) || "Weriti" : current.operator_name || "Weriti";
+  const operatorCustomEmojiId =
+    body.operator_custom_emoji_id !== undefined
+      ? String(body.operator_custom_emoji_id || "").trim().slice(0, 40) || null
+      : current.operator_custom_emoji_id;
+  const operatorEmojiFallback =
+    body.operator_emoji_fallback != null
+      ? String(body.operator_emoji_fallback).trim().slice(0, 8) || "✨"
+      : current.operator_emoji_fallback || "✨";
+
+  const botWelcomeText =
+    body.bot_welcome_text !== undefined ? String(body.bot_welcome_text).slice(0, 2000) : current.bot_welcome_text;
+  const weritiWaitText =
+    body.weriti_wait_text !== undefined ? String(body.weriti_wait_text).slice(0, 1000) : current.weriti_wait_text;
+  const weritiConnectedText =
+    body.weriti_connected_text !== undefined ? String(body.weriti_connected_text).slice(0, 1000) : current.weriti_connected_text;
+  const byeTemplateText =
+    body.bye_template_text !== undefined ? String(body.bye_template_text).slice(0, 1000) : current.bye_template_text;
+  const weritiRatedText =
+    body.weriti_rated_text !== undefined ? String(body.weriti_rated_text).slice(0, 1000) : current.weriti_rated_text;
+  const weritiThanksText =
+    body.weriti_thanks_text !== undefined ? String(body.weriti_thanks_text).slice(0, 1000) : current.weriti_thanks_text;
+  const crisisHelpText =
+    body.crisis_help_text !== undefined ? String(body.crisis_help_text).slice(0, 2000) : current.crisis_help_text;
 
   const pool = getPool();
   const { rows } = await pool.query(
@@ -60,10 +90,43 @@ export async function PUT(req: NextRequest) {
          owner_takes_orders = $7,
          snow_enabled = $8,
          vacation_days_current_month = $9,
-         vacation_days_next_month = $10
+         vacation_days_next_month = $10,
+         streak_pauses_default = $11,
+         operator_name = $12,
+         operator_custom_emoji_id = $13,
+         operator_emoji_fallback = $14,
+         bot_welcome_text = $15,
+         weriti_wait_text = $16,
+         weriti_connected_text = $17,
+         bye_template_text = $18,
+         weriti_rated_text = $19,
+         weriti_thanks_text = $20,
+         crisis_help_text = $21
      WHERE id = 1
      RETURNING *`,
-    [callMode, callCount, callIntervalSec, defaultMaxClients, quietHours, fallbackMode, ownerTakesOrders, snowEnabled, vacCurr, vacNext]
+    [
+      callMode,
+      callCount,
+      callIntervalSec,
+      defaultMaxClients,
+      quietHours,
+      fallbackMode,
+      ownerTakesOrders,
+      snowEnabled,
+      vacCurr,
+      vacNext,
+      streakPauses,
+      operatorName,
+      operatorCustomEmojiId,
+      operatorEmojiFallback,
+      botWelcomeText,
+      weritiWaitText,
+      weritiConnectedText,
+      byeTemplateText,
+      weritiRatedText,
+      weritiThanksText,
+      crisisHelpText,
+    ]
   );
 
   if (body.default_max_clients != null) {
