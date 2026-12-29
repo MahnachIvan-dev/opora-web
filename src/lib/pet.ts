@@ -1,9 +1,9 @@
 export type PetStage = "drop" | "blot" | "stroke" | "smile";
 
 export function computeStage(xp: number): PetStage {
-  if (xp >= 300) return "smile";
-  if (xp >= 150) return "stroke";
-  if (xp >= 50) return "blot";
+  if (xp >= 75) return "smile";
+  if (xp >= 50) return "stroke";
+  if (xp >= 25) return "blot";
   return "drop";
 }
 
