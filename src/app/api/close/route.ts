@@ -29,33 +29,23 @@ export async function POST(req: NextRequest) {
 
   if (action === "return") {
     try {
-      await callBotInternal("/internal/return-order", { orderId, adminId: auth.telegramId });
-      return NextResponse.json({ ok: true, status: "calling" });
-    } catch {
-      await pool.query(`UPDATE orders SET status = 'calling', calls_sent = 0 WHERE id = $1`, [orderId]);
-      await emitEvent("order.updated", "all", { orderId, status: "calling" });
-      return NextResponse.json({ ok: true, status: "calling" });
-    }
+      const botRes = await callBotInternal("/internal/return-order", { orderId, adminId: auth.telegramId });
+      if (botRes) return NextResponse.json({ ok: true, status: "calling" });
+    } catch {}
+    await emitEvent("order.return_web", "all", { orderId, adminId: auth.telegramId });
+    return NextResponse.json({ ok: true, status: "calling" });
   }
 
   try {
     const botRes = await callBotInternal("/internal/close", { orderId, adminId: auth.telegramId });
-    if (!botRes) {
-      await pool.query(
-        `UPDATE orders SET status = 'closed', closed_at = NOW(), closed_by = $2, awaiting_review = TRUE WHERE id = $1`,
-        [orderId, auth.telegramId]
-      );
-      await logAudit(auth.telegramId, auth.isOwner ? "owner" : "admin", "order.close", "order", orderId);
-      await emitEvent("order.closed", "all", { orderId });
-    }
-    return NextResponse.json({ ok: true, status: "closed" });
-  } catch (err: any) {
-    // Даже если бот недоступен по внутреннему URL, закрываем в базе, чтобы UI не зависал
-    await pool.query(
-      `UPDATE orders SET status = 'closed', closed_at = NOW(), closed_by = $2, awaiting_review = TRUE WHERE id = $1`,
-      [orderId, auth.telegramId]
-    );
-    await emitEvent("order.closed", "all", { orderId });
-    return NextResponse.json({ ok: true, status: "closed", warning: err?.message });
-  }
+    if (botRes) return NextResponse.json({ ok: true, status: "closed" });
+  } catch {}
+
+  await pool.query(
+    `UPDATE orders SET status = 'closed', closed_at = NOW(), closed_by = $2, awaiting_review = TRUE WHERE id = $1`,
+    [orderId, auth.telegramId]
+  );
+  await emitEvent("order.close_web", "all", { orderId, adminId: auth.telegramId });
+  await emitEvent("order.closed", "all", { orderId });
+  return NextResponse.json({ ok: true, status: "closed" });
 }
