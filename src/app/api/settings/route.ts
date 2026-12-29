@@ -52,6 +52,23 @@ export async function PUT(req: NextRequest) {
       ? Math.min(10, Math.max(0, Number(body.streak_pauses_default)))
       : Number(current.streak_pauses_default ?? 1);
 
+  const shiftHoursEnabled =
+    body.shift_hours_enabled != null ? Boolean(body.shift_hours_enabled) : Boolean(current.shift_hours_enabled ?? false);
+  const shiftStartHour =
+    body.shift_start_hour != null ? Math.min(23, Math.max(0, Number(body.shift_start_hour))) : Number(current.shift_start_hour ?? 9);
+  const shiftEndHour =
+    body.shift_end_hour != null ? Math.min(23, Math.max(0, Number(body.shift_end_hour))) : Number(current.shift_end_hour ?? 23);
+  const shiftTzOffset =
+    body.shift_tz_offset != null ? Math.min(12, Math.max(-12, Number(body.shift_tz_offset))) : Number(current.shift_tz_offset ?? 3);
+
+  const crisisHelpEnabled =
+    body.crisis_help_enabled != null ? Boolean(body.crisis_help_enabled) : Boolean(current.crisis_help_enabled ?? true);
+
+  const castDefaultRate =
+    body.cast_default_rate != null ? Math.min(30, Math.max(1, Number(body.cast_default_rate))) : Number(current.cast_default_rate ?? 20);
+  const castDefaultPin =
+    body.cast_default_pin != null ? Boolean(body.cast_default_pin) : Boolean(current.cast_default_pin ?? false);
+
   const operatorName =
     body.operator_name != null ? String(body.operator_name).trim().slice(0, 40) || "Weriti" : current.operator_name || "Weriti";
   const operatorCustomEmojiId =
@@ -63,8 +80,12 @@ export async function PUT(req: NextRequest) {
       ? String(body.operator_emoji_fallback).trim().slice(0, 8) || "✨"
       : current.operator_emoji_fallback || "✨";
 
+  const welcomeChanged = body.bot_welcome_text !== undefined && body.bot_welcome_text !== current.bot_welcome_text;
   const botWelcomeText =
     body.bot_welcome_text !== undefined ? String(body.bot_welcome_text).slice(0, 2000) : current.bot_welcome_text;
+  const botWelcomeEntities = welcomeChanged ? null : current.bot_welcome_entities;
+  const clearWelcomeMedia = Boolean(body.clear_welcome_media);
+
   const weritiWaitText =
     body.weriti_wait_text !== undefined ? String(body.weriti_wait_text).slice(0, 1000) : current.weriti_wait_text;
   const weritiConnectedText =
@@ -75,6 +96,8 @@ export async function PUT(req: NextRequest) {
     body.weriti_rated_text !== undefined ? String(body.weriti_rated_text).slice(0, 1000) : current.weriti_rated_text;
   const weritiThanksText =
     body.weriti_thanks_text !== undefined ? String(body.weriti_thanks_text).slice(0, 1000) : current.weriti_thanks_text;
+  const weritiOffHoursText =
+    body.weriti_off_hours_text !== undefined ? String(body.weriti_off_hours_text).slice(0, 1000) : current.weriti_off_hours_text;
   const crisisHelpText =
     body.crisis_help_text !== undefined ? String(body.crisis_help_text).slice(0, 2000) : current.crisis_help_text;
 
@@ -92,16 +115,27 @@ export async function PUT(req: NextRequest) {
          vacation_days_current_month = $9,
          vacation_days_next_month = $10,
          streak_pauses_default = $11,
-         operator_name = $12,
-         operator_custom_emoji_id = $13,
-         operator_emoji_fallback = $14,
-         bot_welcome_text = $15,
-         weriti_wait_text = $16,
-         weriti_connected_text = $17,
-         bye_template_text = $18,
-         weriti_rated_text = $19,
-         weriti_thanks_text = $20,
-         crisis_help_text = $21
+         shift_hours_enabled = $12,
+         shift_start_hour = $13,
+         shift_end_hour = $14,
+         shift_tz_offset = $15,
+         crisis_help_enabled = $16,
+         cast_default_rate = $17,
+         cast_default_pin = $18,
+         operator_name = $19,
+         operator_custom_emoji_id = $20,
+         operator_emoji_fallback = $21,
+         bot_welcome_text = $22,
+         bot_welcome_entities = $23::jsonb,
+         bot_welcome_file_id = CASE WHEN $24 THEN NULL ELSE bot_welcome_file_id END,
+         bot_welcome_media_type = CASE WHEN $24 THEN NULL ELSE bot_welcome_media_type END,
+         weriti_wait_text = $25,
+         weriti_connected_text = $26,
+         bye_template_text = $27,
+         weriti_rated_text = $28,
+         weriti_thanks_text = $29,
+         weriti_off_hours_text = $30,
+         crisis_help_text = $31
      WHERE id = 1
      RETURNING *`,
     [
@@ -116,15 +150,25 @@ export async function PUT(req: NextRequest) {
       vacCurr,
       vacNext,
       streakPauses,
+      shiftHoursEnabled,
+      shiftStartHour,
+      shiftEndHour,
+      shiftTzOffset,
+      crisisHelpEnabled,
+      castDefaultRate,
+      castDefaultPin,
       operatorName,
       operatorCustomEmojiId,
       operatorEmojiFallback,
       botWelcomeText,
+      botWelcomeEntities ? JSON.stringify(botWelcomeEntities) : null,
+      clearWelcomeMedia,
       weritiWaitText,
       weritiConnectedText,
       byeTemplateText,
       weritiRatedText,
       weritiThanksText,
+      weritiOffHoursText,
       crisisHelpText,
     ]
   );
