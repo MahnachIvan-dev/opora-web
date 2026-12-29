@@ -3,6 +3,8 @@ import { authenticateRequest } from "@/lib/auth";
 import { getPool, ensureSettingsRow } from "@/lib/db";
 import { emitEvent, logAudit } from "@/lib/audit";
 
+export const dynamic = "force-dynamic";
+
 export async function POST(req: NextRequest) {
   const auth = await authenticateRequest(req);
   if (!auth?.isAdmin && !auth?.isOwner) return NextResponse.json({ error: "Нет доступа" }, { status: 403 });
@@ -10,7 +12,7 @@ export async function POST(req: NextRequest) {
   const body = await req.json().catch(() => ({}));
   const dates: string[] = Array.isArray(body.dates) ? body.dates : [];
   const targetAdminId = auth.isOwner && body.adminId ? Number(body.adminId) : auth.telegramId;
-  const autoApprove = Boolean(auth.isOwner && body.adminId);
+  const autoApprove = Boolean(auth.isOwner);
 
   if (dates.length === 0 || dates.length > 31) {
     return NextResponse.json({ error: "Выберите от 1 до 31 дня" }, { status: 400 });
@@ -21,7 +23,6 @@ export async function POST(req: NextRequest) {
   const now = new Date();
   const currMonthKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
 
-  // Проверяем лимит по месяцам для админа
   if (!autoApprove) {
     for (const d of dates) {
       const mKey = d.slice(0, 7);
