@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { Home, Star, Flame, Droplet, EyeOff, Eye, BadgeCheck, Snowflake, Check } from "lucide-react";
+import { Home, Star, Flame, Droplet, BadgeCheck, Snowflake, Check } from "lucide-react";
 import { BottomNav } from "./BottomNav";
 import { AvatarSmiley } from "./AvatarSmiley";
 import { DrippingStar } from "./DrippingStar";
@@ -41,25 +41,6 @@ export function ClientView({
   const [waveKey, setWaveKey] = useState<number>(1);
   const [submitting, setSubmitting] = useState<boolean>(false);
 
-  const anon = Boolean(data.anonymous);
-
-  async function toggleAnon() {
-    const next = !anon;
-    playBlip("toggle");
-    (window as any).Telegram?.WebApp?.HapticFeedback?.impactOccurred?.("light");
-    onMutateData((prev) => ({ ...prev, anonymous: next }));
-    onNotify(next ? "Анонимный режим включён" : "Анонимный режим выключен");
-    try {
-      await apiFetch("/api/client/preferences", {
-        method: "POST",
-        body: JSON.stringify({ anonymous: next }),
-      });
-    } catch (e: any) {
-      onMutateData((prev) => ({ ...prev, anonymous: !next }));
-      onNotify(e.message);
-    }
-  }
-
   async function startOrder(category: "chat" | "tarot", adminId?: number, isDirect?: boolean) {
     if (submitting) return;
     setSubmitting(true);
@@ -70,13 +51,27 @@ export function ClientView({
         method: "POST",
         body: JSON.stringify({ category, adminId, isDirect }),
       });
-      onMutateData((prev) => ({ ...prev, activeOrder: res.order || prev.activeOrder }));
-      onNotify("Заказ открыт — переходите в чат с ботом");
+      onNotify(res.switched ? "Активный чат переключён на этого админа" : "Вызов отправлен — переходите в чат с ботом");
       await onReload(true);
     } catch (e: any) {
       onNotify(e.message);
     } finally {
       setSubmitting(false);
+    }
+  }
+
+  async function switchActiveOrder(orderId: number, adminName: string) {
+    playBlip("toggle");
+    onMutateData((prev) => ({ ...prev, activeOrderId: orderId }));
+    try {
+      await apiFetch("/api/chats/switch", {
+        method: "POST",
+        body: JSON.stringify({ orderId }),
+      });
+      onNotify(`Активный чат в боте: ${adminName}`);
+      await onReload(true);
+    } catch (e: any) {
+      onNotify(e.message);
     }
   }
 
@@ -137,8 +132,9 @@ export function ClientView({
     return a.category === filter;
   });
 
-  const mainPin = (data.pinnedAdmins || []).find((p: any) => p.role === "main");
-  const tempPins = (data.pinnedAdmins || []).filter((p: any) => p.role === "temp");
+  const pinnedAdmins: any[] = data.pinnedAdmins || [];
+  const activeOrders: any[] = data.activeOrders || (data.activeOrder ? [data.activeOrder] : []);
+  const activeOrderId: number | null = data.activeOrderId ?? activeOrders[0]?.id ?? null;
 
   const today = new Date();
   const weekStart = new Date(today);
@@ -148,11 +144,11 @@ export function ClientView({
 
   return (
     <div className="relative z-10 max-w-md mx-auto pb-24">
-      {/* ВКЛАДКА 1: АДМИНЫ */}
+      {/* ВКЛАДКА 1: АДМИНЫ (без переключателя анонимности!) */}
       {tab === "admins" && (
         <div key="tab-admins" className="px-4 pt-3 space-y-4 m-in">
           <div className="flex items-center justify-between border-b border-[#303030] pb-2">
-            <div role="tablist" aria-label="Категории" className="flex items-center gap-4 text-[15px]">
+            <div role="tablist" aria-label="Категории" className="flex items-center gap-5 text-[15px]">
               {[
                 { id: "all", label: "Все" },
                 { id: "chat", label: "Общение" },
@@ -178,96 +174,109 @@ export function ClientView({
               ))}
             </div>
 
-            <button
-              type="button"
-              aria-pressed={anon}
-              onClick={toggleAnon}
-              className="opora-btn flex items-center gap-1.5 text-[14px] font-semibold text-white"
-            >
-              {anon ? <EyeOff className="w-4 h-4 text-[#ff8a1f]" /> : <Eye className="w-4 h-4 text-[#a6a6a6]" />}
-              <span>Анонимно</span>
-            </button>
+            {data.callMode === "choose" && (
+              <span className="text-[12px] font-bold text-[#ff8a1f]">Выбор по тегу</span>
+            )}
           </div>
 
-          {/* Активный диалог */}
-          {data.activeOrder && (
-            <div className="bg-[#161616] border border-[#ff8a1f] rounded-[8px] p-3.5 flex items-center justify-between gap-3">
-              <div>
-                <div className="text-[13px] font-bold text-[#ff8a1f]">
-                  {data.activeOrder.status === "calling" || data.activeOrder.status === "queued"
-                    ? "Ищем свободного админа..."
-                    : data.activeOrder.status === "close_requested"
-                    ? "Ожидаем закрытия диалога"
-                    : `Идёт диалог${data.activeOrder.temp_name || data.activeOrder.main_name ? ` · ${data.activeOrder.temp_name || data.activeOrder.main_name}` : ""}`}
-                </div>
-                <div className="text-[13px] text-[#a6a6a6] mt-0.5">
-                  Пишите в личку бота — сообщения уходят анонимно.
-                </div>
+          {/* Все активные диалоги ПЗ (можно общаться с несколькими админами одновременно!) */}
+          {activeOrders.length > 0 && (
+            <div className="bg-[#161616] border border-[#ff8a1f] rounded-[10px] p-3.5 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="text-[12px] font-extrabold text-[#ff8a1f] uppercase tracking-wider">
+                  Активные диалоги ({activeOrders.length})
+                </span>
+                <button
+                  onClick={() => (window as any).Telegram?.WebApp?.close?.()}
+                  className="opora-btn text-[12px] font-bold text-white bg-[#232323] px-2.5 py-1 rounded-[6px]"
+                >
+                  В чат бота
+                </button>
               </div>
-              <button
-                onClick={() => (window as any).Telegram?.WebApp?.close?.()}
-                className="opora-btn surface-orange bg-[#ff8a1f] text-black font-bold text-[13px] px-3.5 py-2.5 rounded-[8px] shrink-0"
-              >
-                В чат
-              </button>
+
+              <div className="space-y-2">
+                {activeOrders.map((ord: any) => {
+                  const isCurrent = Number(ord.id) === Number(activeOrderId);
+                  const name = ord.temp_name || ord.main_name || "Поиск админа...";
+                  return (
+                    <div
+                      key={ord.id}
+                      className={`flex items-center justify-between gap-2 p-2.5 rounded-[8px] border ${
+                        isCurrent ? "bg-black border-[#ff8a1f]" : "bg-[#1d1d1d] border-[#303030]"
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="text-[14px] font-bold truncate flex items-center gap-1.5">
+                          {isCurrent && <span className="w-2 h-2 rounded-full bg-[#ff8a1f] shrink-0" />}
+                          <span>{name}</span>
+                          <span className="text-[12px] font-normal text-[#a6a6a6]">
+                            · {ord.category === "tarot" ? "Таро" : "Общение"}
+                          </span>
+                        </div>
+                        <div className="text-[12px] text-[#a6a6a6]">
+                          {ord.status === "calling" || ord.status === "queued"
+                            ? "Зовём админа..."
+                            : ord.status === "change_requested"
+                            ? "Запрошена смена админа"
+                            : ord.status === "close_requested"
+                            ? "Запрошено закрытие"
+                            : isCurrent
+                            ? "Пишете сейчас сюда"
+                            : "Открыт параллельно"}
+                        </div>
+                      </div>
+
+                      {!isCurrent && (
+                        <button
+                          onClick={() => switchActiveOrder(Number(ord.id), name)}
+                          className="opora-btn surface-orange bg-[#ff8a1f] text-black font-extrabold text-[12px] px-3 py-1.5 rounded-[6px] shrink-0"
+                        >
+                          Писать
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
             </div>
           )}
 
-          {/* Блок «Ваши админы» */}
-          {mainPin && (
-            <div className="bg-[#161616] border border-[#303030] rounded-[8px] p-3.5 space-y-3">
-              <div className="text-[13px] text-[#a6a6a6]">Ваши админы</div>
-
-              <div className="flex items-center justify-between gap-3">
-                <div className="flex items-center gap-3">
-                  <AvatarSmiley src={mainPin.avatar_data_url} name={mainPin.name} size="md" rounded="card" />
-                  <div>
-                    <div className="font-bold text-[16px] leading-tight">{mainPin.name}</div>
-                    <div className="text-[13px] text-[#a6a6a6]">
-                      ваш админ · {mainPin.category === "tarot" ? "Таро" : "Общение"}
-                    </div>
-                  </div>
-                </div>
-
-                {data.silentOffer ? (
-                  <span className="text-[13px] font-bold font-mono text-[#ff8a1f]">
-                    молчит {data.silentOffer.hoursSilent} ч
-                  </span>
-                ) : (
-                  <button
-                    disabled={submitting}
-                    onClick={() => startOrder(mainPin.category, Number(mainPin.admin_id), true)}
-                    className="opora-btn surface-orange bg-[#ff8a1f] text-black text-[13px] font-extrabold px-4 py-2.5 rounded-[8px]"
-                  >
-                    Написать
-                  </button>
-                )}
+          {/* Блок «Ваши админы» — все закреплённые админы ПЗ (можно писать любому, не отказываясь от других!) */}
+          {pinnedAdmins.length > 0 && (
+            <div className="bg-[#161616] border border-[#303030] rounded-[10px] p-3.5 space-y-3">
+              <div className="text-[13px] text-[#a6a6a6]">
+                Ваши админы ({pinnedAdmins.length}) — можно общаться с каждым
               </div>
 
-              {tempPins.map((tp: any) => (
-                <div key={tp.admin_id} className="flex items-center justify-between gap-3 pt-2.5 border-t border-[#303030]">
-                  <div className="flex items-center gap-3">
-                    <AvatarSmiley src={tp.avatar_data_url} name={tp.name} size="sm" rounded="card" />
-                    <div>
-                      <div className="font-bold text-[14px]">{tp.name}</div>
-                      <div className="text-[13px] text-[#ff8a1f]">
-                        временный · {tp.category === "tarot" ? "Таро" : "Общение"}
+              <div className="divide-y divide-[#262626]">
+                {pinnedAdmins.map((pin: any) => (
+                  <div key={pin.admin_id} className="py-2.5 first:pt-0 last:pb-0 flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-3">
+                      <AvatarSmiley src={pin.avatar_data_url} name={pin.name} size="md" rounded="card" />
+                      <div>
+                        <div className="font-bold text-[15px] leading-tight">{pin.name}</div>
+                        <div className="text-[12px] text-[#a6a6a6]">
+                          {pin.role === "temp" ? "временный" : "ваш админ"} ·{" "}
+                          {pin.category === "tarot" ? "Таро" : "Общение"}
+                          {pin.tag && data.callMode === "choose" ? ` · ${pin.tag}` : ""}
+                        </div>
                       </div>
                     </div>
+
+                    <button
+                      disabled={submitting}
+                      onClick={() => startOrder(pin.category, Number(pin.admin_id), true)}
+                      className="opora-btn surface-orange bg-[#ff8a1f] text-black text-[13px] font-extrabold px-3.5 py-2 rounded-[8px] shrink-0"
+                    >
+                      Написать
+                    </button>
                   </div>
-                  <button
-                    disabled={submitting}
-                    onClick={() => startOrder(tp.category, Number(tp.admin_id), true)}
-                    className="opora-btn bg-[#232323] text-white text-[13px] font-bold px-3.5 py-2 rounded-[8px]"
-                  >
-                    Написать
-                  </button>
-                </div>
-              ))}
+                ))}
+              </div>
             </div>
           )}
 
-          {/* Плоская оранжевая карточка подмены */}
+          {/* Карточка подмены */}
           {data.silentOffer && (
             <div className="surface-orange -mx-4 bg-[#ff8a1f] text-black px-4 py-4 space-y-3">
               <div>
@@ -275,7 +284,7 @@ export function ClientView({
                   {data.silentOffer.adminName} молчит {data.silentOffer.hoursSilent} ч
                 </div>
                 <p className="text-[14px] mt-1.5 leading-snug text-black">
-                  Можно подождать или взять временного админа: ваш основной останется закреплённым.
+                  Можно подождать или взять временного админа: ваши текущие админы останутся закреплёнными.
                 </p>
               </div>
               <div className="grid grid-cols-2 gap-2.5">
@@ -322,6 +331,9 @@ export function ClientView({
                       <span>{adm.name}</span>
                       <BadgeCheck className="w-4 h-4 text-[#ff8a1f] fill-[#ff8a1f] stroke-black" />
                     </div>
+                    {adm.tag && (
+                      <div className="text-[12px] font-mono text-[#ff8a1f] truncate">{adm.tag}</div>
+                    )}
                     <div className="flex items-center justify-between text-[13px] text-[#a6a6a6] mt-0.5">
                       <span>{adm.category === "tarot" ? "Таро" : "Общение"}</span>
                       <span className="flex items-center gap-0.5 text-white font-mono tabular-nums font-bold">
@@ -342,14 +354,14 @@ export function ClientView({
         <div key="tab-rate" className="px-4 pt-3 text-center space-y-4 m-in">
           <AvatarSmiley
             src={data.unratedOrder?.main_avatar}
-            name={data.unratedOrder?.main_name || mainPin?.name || "Админ"}
+            name={data.unratedOrder?.main_name || pinnedAdmins[0]?.name || "Админ"}
             size="hero"
             rounded="card"
           />
 
           <div className="space-y-1.5">
             <div className="text-[14px] font-bold text-[#a6a6a6]">
-              {data.unratedOrder?.main_name || mainPin?.name || "Ваш собеседник"}
+              {data.unratedOrder?.main_name || pinnedAdmins[0]?.name || "Ваш собеседник"}
             </div>
             <h1 className="opora-h1 text-[30px]">
               Как прошло
@@ -417,7 +429,6 @@ export function ClientView({
       {tab === "streak" && (
         <div key="tab-streak" className="px-4 pt-4 space-y-6 m-in">
           <div className="flex flex-col items-center text-center">
-            {/* 3 плоских слоя пламени; при 0 дней — погашенный (grayscale + brightness 0.5, без анимации) */}
             <svg
               viewBox="0 0 120 140"
               className={`w-24 h-28 overflow-visible ${streakCount === 0 ? "flame-extinguished" : ""}`}
@@ -481,7 +492,7 @@ export function ClientView({
               { days: 3, title: "Ранний созыв", desc: "Заказ уходит админам первым в очереди" },
               { days: 7, title: "Свой админ", desc: "Можно выбрать собеседника, даже когда включён общий созыв" },
               { days: 14, title: "Карта дня", desc: "Одна карта от админа таро бесплатно" },
-              { days: 30, title: "Наушники для Капли", desc: "Редкая вещь питомцу и золотая тема в группе" },
+              { days: 30, title: "Наушники для Опорыша", desc: "Редкая вещь питомцу и золотая тема в группе" },
             ].map((reward) => {
               const unlocked = streakCount >= reward.days;
               return (
@@ -504,7 +515,13 @@ export function ClientView({
 
           <button
             disabled={submitting}
-            onClick={() => startOrder(mainPin?.category || "chat", mainPin ? Number(mainPin.admin_id) : undefined, Boolean(mainPin))}
+            onClick={() =>
+              startOrder(
+                pinnedAdmins[0]?.category || "chat",
+                pinnedAdmins[0] ? Number(pinnedAdmins[0].admin_id) : undefined,
+                Boolean(pinnedAdmins[0])
+              )
+            }
             className="opora-btn surface-orange w-full bg-[#ff8a1f] text-black font-black min-h-[52px] rounded-[8px]"
           >
             Написать и продлить
@@ -516,14 +533,35 @@ export function ClientView({
         </div>
       )}
 
-      {/* ВКЛАДКА 4: КАПЛЯ */}
+      {/* ВКЛАДКА 4: ОПОРЫШ (совместный с админом по коду!) */}
       {tab === "pet" && (
         <PetView
-          pet={data.pet}
+          pets={data.pets || []}
+          streakDays={streakCount}
           onNotify={onNotify}
           onCare={async (petId, action) => {
-            const res = await apiFetch("/api/pet", { method: "POST", body: JSON.stringify({ petId, action }) });
-            if (res.pet) onMutateData((prev) => ({ ...prev, pet: res.pet }));
+            try {
+              const res = await apiFetch("/api/pet", { method: "POST", body: JSON.stringify({ petId, action }) });
+              if (res.pet) {
+                onMutateData((prev) => ({
+                  ...prev,
+                  pets: (prev.pets || []).map((p: any) => (p.id === petId ? { ...p, ...res.pet } : p)),
+                }));
+              }
+            } catch (e: any) {
+              onNotify(e.message);
+            }
+          }}
+          onJoinByCode={async (code) => {
+            try {
+              await apiFetch("/api/pet/join", { method: "POST", body: JSON.stringify({ code }) });
+              onNotify("Вы стали со-родителем Опорыша!");
+              await onReload(true);
+              return true;
+            } catch (e: any) {
+              onNotify(e.message);
+              return false;
+            }
           }}
         />
       )}
@@ -535,7 +573,7 @@ export function ClientView({
           { id: "admins", label: "Админы", icon: <Home className="w-5 h-5" /> },
           { id: "rate", label: "Оценка", icon: <Star className="w-5 h-5" />, badge: data.unratedOrder ? 1 : 0 },
           { id: "streak", label: "Огонёк", icon: <Flame className="w-5 h-5" /> },
-          { id: "pet", label: "Капля", icon: <Droplet className="w-5 h-5" /> },
+          { id: "pet", label: "Опорыш", icon: <Droplet className="w-5 h-5" /> },
         ]}
       />
     </div>

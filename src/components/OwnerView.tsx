@@ -151,6 +151,62 @@ export function OwnerView({
   });
   const [savingTexts, setSavingTexts] = useState(false);
 
+  // Конструктор дополнительных инлайн-кнопок главного приветствия (/start)
+  const [welcomeButtons, setWelcomeButtons] = useState<
+    Array<{
+      id: string;
+      text: string;
+      kind: "url" | "text";
+      value: string;
+      icon_custom_emoji_id?: string;
+      style?: "" | "primary" | "success" | "danger";
+      row?: number;
+    }>
+  >(() => (Array.isArray(settings?.welcome_buttons) ? settings.welcome_buttons : []));
+
+  const [newBtn, setNewBtn] = useState({
+    text: "",
+    kind: "url" as "url" | "text",
+    value: "",
+    icon_custom_emoji_id: "",
+    style: "" as "" | "primary" | "success" | "danger",
+    sameRow: false,
+  });
+
+  async function addWelcomeButton() {
+    if (!newBtn.text.trim() || !newBtn.value.trim()) {
+      onNotify("Заполните текст и ссылку/ответ для кнопки");
+      return;
+    }
+    const valLow = newBtn.value.trim().toLowerCase();
+    if (newBtn.kind === "url" && !valLow.startsWith("https://") && !valLow.startsWith("http://") && !valLow.startsWith("tg://")) {
+      onNotify("Ссылка должна начинаться с https:// или tg://");
+      return;
+    }
+    const lastRow = welcomeButtons.length > 0 ? Number(welcomeButtons[welcomeButtons.length - 1].row ?? 0) : 0;
+    const row = welcomeButtons.length === 0 ? 0 : newBtn.sameRow ? lastRow : lastRow + 1;
+    const created = {
+      id: `wb_${Date.now().toString(36)}`,
+      text: newBtn.text.trim(),
+      kind: newBtn.kind,
+      value: newBtn.value.trim(),
+      icon_custom_emoji_id: newBtn.icon_custom_emoji_id.trim(),
+      style: newBtn.style,
+      row,
+    };
+    const nextList = [...welcomeButtons, created];
+    setWelcomeButtons(nextList);
+    setNewBtn({ text: "", kind: "url", value: "", icon_custom_emoji_id: "", style: "", sameRow: false });
+    await updateSettings({ welcome_buttons: nextList }, "Кнопка добавлена в главное приветствие");
+    playBlip("success");
+  }
+
+  async function removeWelcomeButton(id: string) {
+    const nextList = welcomeButtons.filter((b) => b.id !== id);
+    setWelcomeButtons(nextList);
+    await updateSettings({ welcome_buttons: nextList }, "Кнопка удалена");
+  }
+
   useEffect(() => {
     if (!settings) return;
     setTextsForm((prev) => ({
@@ -977,12 +1033,165 @@ export function OwnerView({
             </button>
           )}
 
+          {/* Конструктор дополнительных инлайн-кнопок главного приветствия (/start) */}
+          <div className="bg-[#161616] border border-[#303030] rounded-[10px] p-3.5 space-y-3">
+            <div>
+              <div className="font-bold text-[15px] text-white">Дополнительные кнопки приветствия</div>
+              <div className="text-[12px] text-[#a6a6a6] mt-0.5">
+                Добавляются под кнопками «Позвать админа / таро». Можно выбрать ссылку или текст, цвет и премиум-эмодзи (ID через <span className="font-mono text-white">/wemoji</span>).
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-1.5 bg-black p-1 rounded-[8px] border border-[#303030]">
+              {[
+                { id: "url", label: "🔗 Ссылка URL" },
+                { id: "text", label: "💬 Ответить текстом" },
+              ].map((k) => (
+                <button
+                  key={k.id}
+                  type="button"
+                  onClick={() => setNewBtn({ ...newBtn, kind: k.id as any })}
+                  className={`py-2 rounded-[6px] text-[13px] font-bold ${
+                    newBtn.kind === k.id ? "bg-[#ff8a1f] text-black" : "text-[#a6a6a6]"
+                  }`}
+                >
+                  {k.label}
+                </button>
+              ))}
+            </div>
+
+            <input
+              placeholder="Текст кнопки (например, Наш канал)"
+              value={newBtn.text}
+              onChange={(e) => setNewBtn({ ...newBtn, text: e.target.value })}
+              className="w-full bg-black border border-[#303030] rounded-[6px] px-3 py-2 text-[14px]"
+            />
+
+            <input
+              placeholder={newBtn.kind === "url" ? "https://t.me/..." : "Текст, который бот пришлёт при нажатии"}
+              value={newBtn.value}
+              onChange={(e) => setNewBtn({ ...newBtn, value: e.target.value })}
+              className="w-full bg-black border border-[#303030] rounded-[6px] px-3 py-2 text-[14px]"
+            />
+
+            <input
+              placeholder="ID премиум-эмодзи на кнопке (необязательно, /wemoji)"
+              value={newBtn.icon_custom_emoji_id}
+              onChange={(e) => setNewBtn({ ...newBtn, icon_custom_emoji_id: e.target.value })}
+              className="w-full bg-black border border-[#303030] rounded-[6px] px-3 py-2 text-[13px] font-mono"
+            />
+
+            <div className="space-y-1">
+              <div className="text-[12px] text-[#a6a6a6]">Цвет кнопки в Telegram</div>
+              <div className="grid grid-cols-4 gap-1.5">
+                {[
+                  { id: "", label: "Обычный", cls: "bg-[#232323] text-white" },
+                  { id: "primary", label: "Синий", cls: "bg-[#2563eb] text-white" },
+                  { id: "success", label: "Зелёный", cls: "bg-[#16a34a] text-white" },
+                  { id: "danger", label: "Красный", cls: "bg-[#dc2626] text-white" },
+                ].map((c) => (
+                  <button
+                    key={c.id || "default"}
+                    type="button"
+                    onClick={() => setNewBtn({ ...newBtn, style: c.id as any })}
+                    className={`py-2 rounded-[6px] text-[12px] font-bold border-2 ${c.cls} ${
+                      newBtn.style === c.id ? "border-[#ff8a1f]" : "border-transparent opacity-75"
+                    }`}
+                  >
+                    {c.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {welcomeButtons.length > 0 && (
+              <label className="flex items-center gap-2 text-[13px] text-[#a6a6a6] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={newBtn.sameRow}
+                  onChange={(e) => setNewBtn({ ...newBtn, sameRow: e.target.checked })}
+                  className="accent-[#ff8a1f]"
+                />
+                Поставить в один ряд с предыдущей кнопкой
+              </label>
+            )}
+
+            <button
+              type="button"
+              onClick={addWelcomeButton}
+              className="opora-btn w-full bg-[#232323] border border-[#ff8a1f] text-[#ff8a1f] font-extrabold py-2.5 rounded-[8px] text-[14px]"
+            >
+              + Добавить кнопку в приветствие
+            </button>
+
+            {welcomeButtons.length > 0 && (
+              <div className="space-y-1.5 pt-2 border-t border-[#262626]">
+                <div className="text-[12px] text-[#a6a6a6]">Активные кнопки ({welcomeButtons.length}):</div>
+                {welcomeButtons.map((b) => (
+                  <div
+                    key={b.id}
+                    className="flex items-center justify-between gap-2 bg-black border border-[#303030] rounded-[8px] px-3 py-2 text-[13px]"
+                  >
+                    <div className="min-w-0">
+                      <div className="font-bold text-white flex items-center gap-1.5 truncate">
+                        {b.style === "primary" && <span className="w-2.5 h-2.5 rounded-full bg-[#2563eb] shrink-0" />}
+                        {b.style === "success" && <span className="w-2.5 h-2.5 rounded-full bg-[#16a34a] shrink-0" />}
+                        {b.style === "danger" && <span className="w-2.5 h-2.5 rounded-full bg-[#dc2626] shrink-0" />}
+                        <span>{b.text}</span>
+                        {b.icon_custom_emoji_id && <span className="text-[11px] text-[#ff8a1f]">✨</span>}
+                      </div>
+                      <div className="text-[11px] text-[#a6a6a6] truncate font-mono">
+                        {b.kind === "url" ? `URL: ${b.value}` : `Текст: ${b.value}`}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      aria-label="Удалить кнопку"
+                      onClick={() => removeWelcomeButton(b.id)}
+                      className="text-[#a6a6a6] hover:text-white p-1"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
           {/* Живой предпросмотр сообщений Telegram внизу (раздел 17 PDF) */}
           <div className="space-y-2 pt-1">
             <div className="text-[12px] font-bold text-[#a6a6a6] uppercase">Предпросмотр в Telegram</div>
             <div className="bg-[#161616] border border-[#303030] rounded-[8px] p-3 space-y-2.5">
-              <div className="bg-[#232323] rounded-[8px] p-3 text-[13px] whitespace-pre-wrap leading-relaxed">
-                {textsForm.bot_welcome_text}
+              <div className="space-y-1.5">
+                <div className="bg-[#232323] rounded-[8px] p-3 text-[13px] whitespace-pre-wrap leading-relaxed">
+                  {textsForm.bot_welcome_text}
+                </div>
+                <div className="grid grid-cols-2 gap-1">
+                  <div className="bg-[#232323] text-center py-2 rounded-[6px] text-[12px] font-bold">💬 Позвать админа</div>
+                  <div className="bg-[#232323] text-center py-2 rounded-[6px] text-[12px] font-bold">🃏 Позвать таро</div>
+                </div>
+                {welcomeButtons.length > 0 && (
+                  <div className="space-y-1">
+                    {welcomeButtons.map((b) => (
+                      <div
+                        key={b.id}
+                        className={`text-center py-2 rounded-[6px] text-[12px] font-bold ${
+                          b.style === "primary"
+                            ? "bg-[#2563eb] text-white"
+                            : b.style === "success"
+                            ? "bg-[#16a34a] text-white"
+                            : b.style === "danger"
+                            ? "bg-[#dc2626] text-white"
+                            : "bg-[#232323] text-white"
+                        }`}
+                      >
+                        {b.icon_custom_emoji_id ? "✨ " : ""}
+                        {b.text}
+                        {b.kind === "url" ? " ↗" : ""}
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
               <div className="bg-[#232323] rounded-[8px] p-3 text-[13px] space-y-1 leading-relaxed">
                 <div className="font-extrabold text-white flex items-center gap-1">
@@ -1411,19 +1620,29 @@ export function OwnerView({
         </div>
       )}
 
-      {/* 8. КАПЛЯ ВЛАДЕЛЬЦА */}
+      {/* 8. ОПОРЫШ ВЛАДЕЛЬЦА */}
       {tab === "pet" && (
         <PetView
-          pet={data.pet}
-          canInvite
+          pets={data.pets || []}
+          streakDays={data.streak?.currentDays ?? 0}
+          canCreateCode
           onNotify={onNotify}
           onCare={async (petId, action) => {
-            const res = await apiFetch("/api/pet", { method: "POST", body: JSON.stringify({ petId, action }) });
-            if (res.pet) onMutateData((prev) => ({ ...prev, pet: res.pet }));
+            try {
+              const res = await apiFetch("/api/pet", { method: "POST", body: JSON.stringify({ petId, action }) });
+              if (res.pet) {
+                onMutateData((prev) => ({
+                  ...prev,
+                  pets: (prev.pets || []).map((p: any) => (p.id === petId ? { ...p, ...res.pet } : p)),
+                }));
+              }
+            } catch (e: any) {
+              onNotify(e.message);
+            }
           }}
           onCreateInvite={async () => {
             const res = await apiFetch("/api/pet/invite", { method: "POST" });
-            return res.link || null;
+            return res.code ? { code: res.code, expiresAt: res.expiresAt } : null;
           }}
         />
       )}
@@ -1440,7 +1659,7 @@ export function OwnerView({
           { id: "operator", label: "Оператор", icon: <Sparkles className="w-5 h-5" /> },
           { id: "broadcast", label: "Рассылка", icon: <Send className="w-5 h-5" /> },
           { id: "rules", label: "Правила", icon: <SlidersHorizontal className="w-5 h-5" /> },
-          { id: "pet", label: "Капля", icon: <Droplet className="w-5 h-5" /> },
+          { id: "pet", label: "Опорыш", icon: <Droplet className="w-5 h-5" /> },
         ]}
       />
     </div>

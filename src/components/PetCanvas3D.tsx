@@ -8,7 +8,7 @@ export interface PetCanvas3DProps {
   xp?: number;
   hasHeadphones: boolean;
   sadLevel: number; // 0 = весёлый, 0.5..1 = грустный (раздел 05: minStat < 55 -> грустит, < 30 -> сильно)
-  animMode: "idle" | "eat" | "hop" | "nap";
+  animMode: "idle" | "eat" | "hop" | "nap" | "clean";
   animTrigger: number;
 }
 
@@ -48,6 +48,7 @@ export function PetCanvas3D({
       const nowSec = performance.now() / 1000;
       if (animMode === "hop") stateRef.current.hopStart = nowSec;
       if (animMode === "eat") stateRef.current.eatStart = nowSec;
+      if (animMode === "clean") stateRef.current.hopStart = nowSec;
     }
   }, [stage, xp, hasHeadphones, sadLevel, animMode, animTrigger]);
 

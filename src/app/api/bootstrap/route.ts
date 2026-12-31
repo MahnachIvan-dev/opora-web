@@ -1,9 +1,74 @@
 import { NextRequest, NextResponse } from "next/server";
 import { authenticateRequest } from "@/lib/auth";
 import { getPool, ensureSettingsRow } from "@/lib/db";
-import { applyDecay } from "@/lib/pet";
+import { applyDecay, xpForNextLevel } from "@/lib/pet";
 
 export const dynamic = "force-dynamic";
+
+async function hydratePet(pool: any, petRow: any, viewerId: number) {
+  const decayed = applyDecay(petRow);
+  const level = Math.max(1, Number(petRow.level ?? 1));
+
+  // Владелец питомца (админ) + со-родители (ПЗ)
+  const { rows: ownerInfo } = await pool.query(
+    `SELECT COALESCE(a.display_name, u.first_name, 'Админ') AS name
+     FROM users u
+     LEFT JOIN admins a ON a.telegram_id = u.telegram_id
+     WHERE u.telegram_id = $1`,
+    [petRow.owner_telegram_id]
+  );
+  const ownerName = ownerInfo[0]?.name || "Админ";
+
+  const { rows: memberRows } = await pool.query(
+    `SELECT m.user_id, COALESCE(a.display_name, u.first_name, 'ПЗ') AS name
+     FROM pet_members m
+     JOIN users u ON u.telegram_id = m.user_id
+     LEFT JOIN admins a ON a.telegram_id = m.user_id
+     WHERE m.pet_id = $1
+     ORDER BY m.joined_at ASC`,
+    [petRow.id]
+  );
+
+  const members = [
+    { id: Number(petRow.owner_telegram_id), name: ownerName, initial: ownerName.slice(0, 1).toUpperCase(), isOwner: true },
+    ...memberRows.map((m: any) => ({
+      id: Number(m.user_id),
+      name: m.name,
+      initial: String(m.name || "П").slice(0, 1).toUpperCase(),
+      isOwner: false,
+    })),
+  ];
+
+  // Активный одноразовый код (если viewer — владелец питомца)
+  let activeInvite: { code: string; expiresAt: string } | null = null;
+  if (Number(petRow.owner_telegram_id) === viewerId) {
+    const { rows: inv } = await pool.query(
+      `SELECT token, expires_at FROM pet_invites
+       WHERE pet_id = $1 AND used_at IS NULL AND revoked_at IS NULL AND expires_at > NOW()
+       ORDER BY id DESC LIMIT 1`,
+      [petRow.id]
+    );
+    if (inv[0]) {
+      activeInvite = { code: inv[0].token, expiresAt: inv[0].expires_at };
+    }
+  }
+
+  return {
+    id: Number(petRow.id),
+    name: petRow.name || "Опорыш",
+    ownerName,
+    isOwnerOfPet: Number(petRow.owner_telegram_id) === viewerId,
+    level,
+    xp: Math.max(0, Number(petRow.xp ?? 0)),
+    xpToNext: xpForNextLevel(level),
+    sparks: Number(petRow.sparks ?? 18),
+    stage: petRow.stage || "drop",
+    hasHeadphones: Boolean(petRow.has_headphones),
+    members,
+    activeInvite,
+    ...decayed,
+  };
+}
 
 export async function GET(req: NextRequest) {
   const auth = await authenticateRequest(req);
@@ -13,7 +78,6 @@ export async function GET(req: NextRequest) {
 
   const pool = getPool();
   const settings = await ensureSettingsRow();
-  const petInviteToken = req.nextUrl.searchParams.get("petToken");
 
   const { rows: adminsRaw } = await pool.query(
     `
@@ -21,7 +85,7 @@ export async function GET(req: NextRequest) {
            a.avatar_data_url, a.greeting_text,
            (
              SELECT COUNT(*)::int FROM orders o
-             WHERE o.status IN ('active', 'close_requested')
+             WHERE o.status IN ('active', 'close_requested', 'change_requested')
                AND (o.main_admin_id = a.telegram_id OR o.temp_admin_id = a.telegram_id)
            ) AS current_load,
            (
@@ -38,6 +102,9 @@ export async function GET(req: NextRequest) {
     `
   );
 
+  // В режиме choose отдаём тег и клиентам тоже, чтобы ПЗ мог вызывать конкретного админа по тегу!
+  const exposeTagsToClient = settings.call_mode === "choose";
+
   const catalog = adminsRaw.map((a) => ({
     id: Number(a.telegram_id),
     name: a.display_name,
@@ -48,16 +115,18 @@ export async function GET(req: NextRequest) {
     onVacation: Boolean(a.on_vacation),
     avatarUrl: a.avatar_data_url || null,
     isOwnerAccount: Number(a.telegram_id) === Number(settings.owner_id),
-    tag: auth.role !== "client" ? a.tag : undefined,
+    tag: auth.role !== "client" || exposeTagsToClient ? a.tag : undefined,
   }));
 
-  const { rows: userRow } = await pool.query("SELECT anonymous_mode, created_at FROM users WHERE telegram_id = $1", [
-    auth.telegramId,
-  ]);
+  const { rows: userRow } = await pool.query(
+    "SELECT active_order_id, created_at FROM users WHERE telegram_id = $1",
+    [auth.telegramId]
+  );
+  const activeOrderId = userRow[0]?.active_order_id ? Number(userRow[0].active_order_id) : null;
 
   const { rows: pinnedAdmins } = await pool.query(
     `SELECT ca.role, ca.created_at, a.telegram_id AS admin_id, a.display_name AS name,
-            a.category, a.avatar_data_url
+            a.tag, a.category, a.avatar_data_url
      FROM client_admins ca
      JOIN admins a ON a.telegram_id = ca.admin_id AND a.is_active = TRUE
      WHERE ca.client_id = $1 AND ca.active = TRUE
@@ -65,33 +134,37 @@ export async function GET(req: NextRequest) {
     [auth.telegramId]
   );
 
+  // ВСЕ активные диалоги ПЗ (мульти-админы!)
   const { rows: activeOrders } = await pool.query(
-    `SELECT o.id, o.status, o.category, o.main_admin_id, o.temp_admin_id,
+    `SELECT o.id, o.status, o.category, o.main_admin_id, o.temp_admin_id, o.requested_admin_id,
             o.last_client_message_at, o.last_admin_message_at, o.quiet_notified_at, o.wait_until,
-            am.display_name AS main_name, atemp.display_name AS temp_name
+            am.display_name AS main_name, am.tag AS main_tag, am.avatar_data_url AS main_avatar,
+            atemp.display_name AS temp_name, atemp.avatar_data_url AS temp_avatar
      FROM orders o
-     LEFT JOIN admins am ON am.telegram_id = o.main_admin_id
+     LEFT JOIN admins am ON am.telegram_id = COALESCE(o.main_admin_id, o.requested_admin_id)
      LEFT JOIN admins atemp ON atemp.telegram_id = o.temp_admin_id
-     WHERE o.client_id = $1 AND o.status IN ('queued', 'calling', 'active', 'close_requested')
-     ORDER BY o.id DESC LIMIT 1`,
-    [auth.telegramId]
+     WHERE o.client_id = $1 AND o.status IN ('queued', 'calling', 'active', 'close_requested', 'change_requested')
+     ORDER BY CASE WHEN o.id = $2 THEN 0 ELSE 1 END, o.updated_at DESC`,
+    [auth.telegramId, activeOrderId ?? 0]
   );
   const activeOrder = activeOrders[0] || null;
 
   let silentOffer: { orderId: number; adminName: string; hoursSilent: number } | null = null;
-  if (
-    activeOrder &&
-    !activeOrder.temp_admin_id &&
-    activeOrder.last_client_message_at &&
-    (!activeOrder.last_admin_message_at || new Date(activeOrder.last_admin_message_at) < new Date(activeOrder.last_client_message_at))
-  ) {
-    const hrs = Math.floor((Date.now() - new Date(activeOrder.last_client_message_at).getTime()) / 3_600_000);
-    if (hrs >= Number(settings.quiet_hours) && (!activeOrder.wait_until || new Date(activeOrder.wait_until) < new Date())) {
-      silentOffer = {
-        orderId: Number(activeOrder.id),
-        adminName: activeOrder.main_name || "Админ",
-        hoursSilent: hrs,
-      };
+  for (const ord of activeOrders) {
+    if (
+      !ord.temp_admin_id &&
+      ord.last_client_message_at &&
+      (!ord.last_admin_message_at || new Date(ord.last_admin_message_at) < new Date(ord.last_client_message_at))
+    ) {
+      const hrs = Math.floor((Date.now() - new Date(ord.last_client_message_at).getTime()) / 3_600_000);
+      if (hrs >= Number(settings.quiet_hours) && (!ord.wait_until || new Date(ord.wait_until) < new Date())) {
+        silentOffer = {
+          orderId: Number(ord.id),
+          adminName: ord.main_name || "Админ",
+          hoursSilent: hrs,
+        };
+        break;
+      }
     }
   }
 
@@ -125,35 +198,28 @@ export async function GET(req: NextRequest) {
     streakDays = sd;
   }
 
-  let petRow: any = null;
+  // Совместные «Опорыши»:
+  // - Для Админа/Владельца: его собственный питомец (+ все питомцы, где он со-родитель)
+  // - Для ПЗ: ТОЛЬКО те питомцы, к которым он присоединился по одноразовому коду (pet_members)!
+  const petsList: any[] = [];
   if (auth.role !== "client") {
     await pool.query("INSERT INTO pets (owner_telegram_id) VALUES ($1) ON CONFLICT DO NOTHING", [auth.telegramId]);
-    const { rows } = await pool.query("SELECT * FROM pets WHERE owner_telegram_id = $1", [auth.telegramId]);
-    petRow = rows[0];
-  } else if (petInviteToken) {
-    const { rows } = await pool.query(
-      `SELECT p.* FROM pet_invites i JOIN pets p ON p.id = i.pet_id
-       WHERE i.token = $1 AND i.expires_at > NOW()`,
-      [petInviteToken]
-    );
-    petRow = rows[0] || null;
-  } else if (pinnedAdmins[0]) {
-    const { rows } = await pool.query("SELECT * FROM pets WHERE owner_telegram_id = $1", [pinnedAdmins[0].admin_id]);
-    petRow = rows[0] || null;
+    const { rows: ownPets } = await pool.query("SELECT * FROM pets WHERE owner_telegram_id = $1", [auth.telegramId]);
+    for (const pr of ownPets) {
+      petsList.push(await hydratePet(pool, pr, auth.telegramId));
+    }
   } else {
-    const { rows } = await pool.query("SELECT * FROM pets ORDER BY id ASC LIMIT 1");
-    petRow = rows[0] || null;
+    const { rows: sharedPets } = await pool.query(
+      `SELECT p.* FROM pet_members m
+       JOIN pets p ON p.id = m.pet_id
+       WHERE m.user_id = $1
+       ORDER BY m.joined_at DESC`,
+      [auth.telegramId]
+    );
+    for (const pr of sharedPets) {
+      petsList.push(await hydratePet(pool, pr, auth.telegramId));
+    }
   }
-
-  const pet = petRow
-    ? {
-        id: Number(petRow.id),
-        stage: petRow.stage,
-        xp: Number(petRow.xp),
-        hasHeadphones: Boolean(petRow.has_headphones),
-        ...applyDecay(petRow),
-      }
-    : null;
 
   let adminData: any = null;
   if (auth.isAdmin || auth.isOwner) {
@@ -170,14 +236,12 @@ export async function GET(req: NextRequest) {
     );
     const { rows: chatRows } = await pool.query(
       `
-      SELECT o.id, o.status, o.category, o.is_anonymous, o.last_message_preview,
-             o.created_at, o.updated_at, o.topic_id, o.group_chat_id,
-             u.first_name
+      SELECT o.id, o.status, o.category, o.last_message_preview,
+             o.created_at, o.updated_at, o.topic_id, o.group_chat_id
       FROM orders o
-      JOIN users u ON u.telegram_id = o.client_id
       WHERE (o.main_admin_id = $1 OR o.temp_admin_id = $1)
-        AND o.status IN ('active', 'close_requested')
-      ORDER BY CASE WHEN o.status = 'close_requested' THEN 0 ELSE 1 END, o.updated_at DESC
+        AND o.status IN ('active', 'close_requested', 'change_requested')
+      ORDER BY CASE WHEN o.status IN ('close_requested', 'change_requested') THEN 0 ELSE 1 END, o.updated_at DESC
       `,
       [auth.telegramId]
     );
@@ -198,7 +262,7 @@ export async function GET(req: NextRequest) {
         id: Number(r.id),
         status: r.status,
         category: r.category,
-        label: r.is_anonymous ? `Аноним ${r.id}` : `${r.first_name || "Клиент"} ${r.id}`,
+        label: `Аноним ${r.id}`,
         preview: r.last_message_preview || "Диалог открыт",
         minutesAgo: Math.max(1, Math.floor((Date.now() - new Date(r.updated_at).getTime()) / 60_000)),
       })),
@@ -224,7 +288,7 @@ export async function GET(req: NextRequest) {
 
     const { rows: summary } = await pool.query(
       `SELECT
-         COUNT(*) FILTER (WHERE status IN ('active', 'close_requested'))::int AS active_now,
+         COUNT(*) FILTER (WHERE status IN ('active', 'close_requested', 'change_requested'))::int AS active_now,
          COALESCE(AVG(EXTRACT(EPOCH FROM (claimed_at - created_at))) FILTER (WHERE claimed_at IS NOT NULL), 0)::int AS avg_response_sec
        FROM orders`
     );
@@ -315,10 +379,12 @@ export async function GET(req: NextRequest) {
     {
       me: auth,
       snowEnabled: Boolean(settings.snow_enabled ?? true),
-      anonymous: userRow[0]?.anonymous_mode ?? true,
+      callMode: settings.call_mode,
       catalog,
       pinnedAdmins,
       activeOrder,
+      activeOrders,
+      activeOrderId,
       silentOffer,
       unratedOrder: unratedRows[0] || null,
       streak: streakRows[0]
@@ -329,7 +395,8 @@ export async function GET(req: NextRequest) {
             days: streakDays,
           }
         : null,
-      pet,
+      pets: petsList,
+      pet: petsList[0] || null,
       adminData,
       ownerData,
       devBypass: process.env.DEV_AUTH_BYPASS === "true" && process.env.NODE_ENV !== "production",

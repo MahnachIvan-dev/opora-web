@@ -86,6 +86,23 @@ export async function PUT(req: NextRequest) {
   const botWelcomeEntities = welcomeChanged ? null : current.bot_welcome_entities;
   const clearWelcomeMedia = Boolean(body.clear_welcome_media);
 
+  // Санитизация массива кастомных инлайн-кнопок главного приветствия
+  let welcomeButtons = current.welcome_buttons ?? [];
+  if (Array.isArray(body.welcome_buttons)) {
+    welcomeButtons = body.welcome_buttons
+      .slice(0, 20)
+      .map((b: any, i: number) => ({
+        id: String(b.id || `btn_${Date.now()}_${i}`).slice(0, 32),
+        text: String(b.text || "").trim().slice(0, 64),
+        kind: b.kind === "text" ? "text" : "url",
+        value: String(b.value || "").trim().slice(0, 1000),
+        icon_custom_emoji_id: b.icon_custom_emoji_id ? String(b.icon_custom_emoji_id).trim().slice(0, 40) : "",
+        style: ["primary", "success", "danger"].includes(b.style) ? b.style : "",
+        row: Number.isFinite(Number(b.row)) ? Math.max(0, Math.min(20, Number(b.row))) : i,
+      }))
+      .filter((b: any) => b.text && b.value);
+  }
+
   const weritiWaitText =
     body.weriti_wait_text !== undefined ? String(body.weriti_wait_text).slice(0, 1000) : current.weriti_wait_text;
   const weritiConnectedText =
@@ -129,13 +146,14 @@ export async function PUT(req: NextRequest) {
          bot_welcome_entities = $23::jsonb,
          bot_welcome_file_id = CASE WHEN $24 THEN NULL ELSE bot_welcome_file_id END,
          bot_welcome_media_type = CASE WHEN $24 THEN NULL ELSE bot_welcome_media_type END,
-         weriti_wait_text = $25,
-         weriti_connected_text = $26,
-         bye_template_text = $27,
-         weriti_rated_text = $28,
-         weriti_thanks_text = $29,
-         weriti_off_hours_text = $30,
-         crisis_help_text = $31
+         welcome_buttons = $25::jsonb,
+         weriti_wait_text = $26,
+         weriti_connected_text = $27,
+         bye_template_text = $28,
+         weriti_rated_text = $29,
+         weriti_thanks_text = $30,
+         weriti_off_hours_text = $31,
+         crisis_help_text = $32
      WHERE id = 1
      RETURNING *`,
     [
@@ -163,6 +181,7 @@ export async function PUT(req: NextRequest) {
       botWelcomeText,
       botWelcomeEntities ? JSON.stringify(botWelcomeEntities) : null,
       clearWelcomeMedia,
+      JSON.stringify(welcomeButtons),
       weritiWaitText,
       weritiConnectedText,
       byeTemplateText,

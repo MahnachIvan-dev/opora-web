@@ -85,10 +85,10 @@ export function AdminView({
   const chats = data.adminData?.chats || [];
   const profile = data.adminData?.profile;
   const maxClients = profile?.maxClients ?? 2;
-  const closeRequestsCount = chats.filter((c: any) => c.status === "close_requested").length;
+  const urgentCount = chats.filter((c: any) => c.status === "close_requested" || c.status === "change_requested").length;
 
-  async function handleChatAction(orderId: number, action: "close" | "keep" | "return") {
-    playBlip(action === "close" ? "success" : "tap");
+  async function handleChatAction(orderId: number, action: "close" | "keep" | "return" | "approve_change") {
+    playBlip(action === "close" || action === "approve_change" ? "success" : "tap");
     (window as any).Telegram?.WebApp?.HapticFeedback?.impactOccurred?.("medium");
     onMutateData((prev) => {
       if (!prev.adminData) return prev;
@@ -102,7 +102,13 @@ export function AdminView({
     try {
       await apiFetch("/api/close", { method: "POST", body: JSON.stringify({ orderId, action }) });
       onNotify(
-        action === "close" ? "Диалог закрыт" : action === "return" ? "Заказ возвращён в созыв" : "Диалог оставлен открытым"
+        action === "close"
+          ? "Диалог закрыт"
+          : action === "approve_change"
+          ? "Смена админа одобрена — заказ ушёл в созыв"
+          : action === "return"
+          ? "Заказ возвращён в созыв"
+          : "Диалог оставлен открытым"
       );
       await onReload(true);
     } catch (e: any) {
@@ -191,48 +197,74 @@ export function AdminView({
 
           <div className="space-y-2">
             {chats.map((c: any) => {
-              const isReq = c.status === "close_requested";
+              const isCloseReq = c.status === "close_requested";
+              const isChangeReq = c.status === "change_requested";
+              const isHighlight = isCloseReq || isChangeReq;
               return (
                 <div
                   key={c.id}
                   className={
-                    isReq
+                    isHighlight
                       ? "surface-orange bg-[#ff8a1f] text-black px-4 py-4 space-y-3"
                       : "bg-black px-4 py-4 border-b border-[#303030] space-y-3"
                   }
                 >
                   <div className="flex items-baseline justify-between">
                     <div className="font-bold text-[16px]">{c.label}</div>
-                    <div className={`text-[13px] font-mono tabular-nums ${isReq ? "text-black" : "text-[#a6a6a6]"}`}>
+                    <div className={`text-[13px] font-mono tabular-nums ${isHighlight ? "text-black" : "text-[#a6a6a6]"}`}>
                       {c.minutesAgo} мин
                     </div>
                   </div>
-                  <div className={`text-[15px] ${isReq ? "text-black" : "text-white"}`}>{c.preview}</div>
-                  {isReq && <div className="text-[13px] font-black">Клиент просит закрыть</div>}
+                  <div className={`text-[15px] ${isHighlight ? "text-black" : "text-white"}`}>{c.preview}</div>
+                  {isCloseReq && <div className="text-[13px] font-black">Клиент просит закрыть диалог</div>}
+                  {isChangeReq && <div className="text-[13px] font-black">🔄 Клиент просит поменять админа</div>}
 
                   <div className="flex gap-2">
-                    <button
-                      onClick={() => handleChatAction(c.id, "close")}
-                      className={`opora-btn min-h-[48px] font-bold text-[14px] px-5 rounded-[8px] ${
-                        isReq ? "bg-black text-white" : "surface-orange bg-[#ff8a1f] text-black"
-                      }`}
-                    >
-                      Закрыть
-                    </button>
-                    {isReq ? (
-                      <button
-                        onClick={() => handleChatAction(c.id, "keep")}
-                        className="opora-btn min-h-[48px] border-2 border-black text-black font-bold text-[14px] px-5 rounded-[8px]"
-                      >
-                        Оставить
-                      </button>
+                    {isChangeReq ? (
+                      <>
+                        <button
+                          onClick={() => handleChatAction(c.id, "approve_change")}
+                          className="opora-btn min-h-[48px] bg-black text-white font-bold text-[14px] px-4 rounded-[8px]"
+                        >
+                          Одобрить смену
+                        </button>
+                        <button
+                          onClick={() => handleChatAction(c.id, "keep")}
+                          className="opora-btn min-h-[48px] border-2 border-black text-black font-bold text-[14px] px-4 rounded-[8px]"
+                        >
+                          Оставить
+                        </button>
+                      </>
+                    ) : isCloseReq ? (
+                      <>
+                        <button
+                          onClick={() => handleChatAction(c.id, "close")}
+                          className="opora-btn min-h-[48px] bg-black text-white font-bold text-[14px] px-5 rounded-[8px]"
+                        >
+                          Закрыть
+                        </button>
+                        <button
+                          onClick={() => handleChatAction(c.id, "keep")}
+                          className="opora-btn min-h-[48px] border-2 border-black text-black font-bold text-[14px] px-5 rounded-[8px]"
+                        >
+                          Оставить
+                        </button>
+                      </>
                     ) : (
-                      <button
-                        onClick={() => handleChatAction(c.id, "return")}
-                        className="opora-btn min-h-[48px] bg-[#232323] text-white font-bold text-[14px] px-4 rounded-[8px] flex items-center gap-1.5"
-                      >
-                        <RotateCcw className="w-4 h-4" /> В созыв
-                      </button>
+                      <>
+                        <button
+                          onClick={() => handleChatAction(c.id, "close")}
+                          className="opora-btn surface-orange bg-[#ff8a1f] text-black min-h-[48px] font-bold text-[14px] px-5 rounded-[8px]"
+                        >
+                          Закрыть
+                        </button>
+                        <button
+                          onClick={() => handleChatAction(c.id, "return")}
+                          className="opora-btn min-h-[48px] bg-[#232323] text-white font-bold text-[14px] px-4 rounded-[8px] flex items-center gap-1.5"
+                        >
+                          <RotateCcw className="w-4 h-4" /> В созыв
+                        </button>
+                      </>
                     )}
                   </div>
                 </div>
@@ -335,16 +367,26 @@ export function AdminView({
 
       {tab === "pet" && (
         <PetView
-          pet={data.pet}
-          canInvite
+          pets={data.pets || []}
+          streakDays={data.streak?.currentDays ?? 0}
+          canCreateCode
           onNotify={onNotify}
           onCare={async (petId, action) => {
-            const res = await apiFetch("/api/pet", { method: "POST", body: JSON.stringify({ petId, action }) });
-            if (res.pet) onMutateData((prev) => ({ ...prev, pet: res.pet }));
+            try {
+              const res = await apiFetch("/api/pet", { method: "POST", body: JSON.stringify({ petId, action }) });
+              if (res.pet) {
+                onMutateData((prev) => ({
+                  ...prev,
+                  pets: (prev.pets || []).map((p: any) => (p.id === petId ? { ...p, ...res.pet } : p)),
+                }));
+              }
+            } catch (e: any) {
+              onNotify(e.message);
+            }
           }}
           onCreateInvite={async () => {
             const res = await apiFetch("/api/pet/invite", { method: "POST" });
-            return res.link || null;
+            return res.code ? { code: res.code, expiresAt: res.expiresAt } : null;
           }}
         />
       )}
@@ -404,9 +446,9 @@ export function AdminView({
         activeId={tab}
         onChange={setTab}
         items={[
-          { id: "chats", label: "Чаты", icon: <MessageSquare className="w-5 h-5" />, badge: closeRequestsCount },
+          { id: "chats", label: "Чаты", icon: <MessageSquare className="w-5 h-5" />, badge: urgentCount },
           { id: "vacation", label: "Отдых", icon: <Calendar className="w-5 h-5" /> },
-          { id: "pet", label: "Капля", icon: <Droplet className="w-5 h-5" /> },
+          { id: "pet", label: "Опорыш", icon: <Droplet className="w-5 h-5" /> },
           { id: "profile", label: "Профиль", icon: <User className="w-5 h-5" /> },
         ]}
       />

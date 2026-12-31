@@ -16,18 +16,26 @@ export async function POST(req: NextRequest) {
   const isDirect = Boolean(body.isDirect);
 
   const pool = getPool();
-  const { rows: uRows } = await pool.query("SELECT is_banned, anonymous_mode FROM users WHERE telegram_id = $1", [auth.telegramId]);
+  const { rows: uRows } = await pool.query("SELECT is_banned FROM users WHERE telegram_id = $1", [auth.telegramId]);
   if (uRows[0]?.is_banned) {
     return NextResponse.json({ error: "Ваш аккаунт заблокирован" }, { status: 403 });
   }
 
-  // Проверяем, нет ли уже активного заказа
-  const { rows: existing } = await pool.query(
-    `SELECT id, category, status FROM orders WHERE client_id = $1 AND status IN ('queued', 'calling', 'active', 'close_requested') LIMIT 1`,
-    [auth.telegramId]
-  );
-  if (existing[0]) {
-    return NextResponse.json({ ok: true, order: existing[0], alreadyActive: true });
+  // Если уже есть открытый диалог именно с этим админом — просто переключаем активный чат на него!
+  if (requestedAdminId) {
+    const { rows: sameAdm } = await pool.query(
+      `SELECT id, category, status FROM orders
+       WHERE client_id = $1
+         AND status IN ('queued', 'calling', 'active', 'close_requested', 'change_requested')
+         AND ($2 IN (main_admin_id, temp_admin_id, requested_admin_id))
+       ORDER BY id DESC LIMIT 1`,
+      [auth.telegramId, requestedAdminId]
+    );
+    if (sameAdm[0]) {
+      await pool.query("UPDATE users SET active_order_id = $2 WHERE telegram_id = $1", [auth.telegramId, sameAdm[0].id]);
+      await emitEvent("order.updated", "client", { activeOrderId: sameAdm[0].id }, auth.telegramId);
+      return NextResponse.json({ ok: true, order: sameAdm[0], switched: true });
+    }
   }
 
   try {
@@ -41,15 +49,12 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ ok: true, order: botRes.order });
     }
   } catch (err: any) {
-    // Если ошибка логическая от бота (например, нет подключённой группы), возвращаем её сразу
     const msg = String(err?.message || "");
     if (msg.includes("группы") || msg.includes("заблокирован")) {
       return NextResponse.json({ error: msg }, { status: 400 });
     }
-    // Иначе падаем в надёжный PG-мост, чтобы бот сам создал тему по LISTEN realtime_events
   }
 
-  // Проверяем, есть ли активная рабочая группа
   const { rows: grRows } = await pool.query(
     `SELECT chat_id FROM work_groups
      WHERE status = 'active' AND chat_id IS NOT NULL AND (category = $1 OR category = 'all')
@@ -66,12 +71,11 @@ export async function POST(req: NextRequest) {
 
   const { rows } = await pool.query(
     `INSERT INTO orders (client_id, category, is_anonymous, status, main_admin_id, requested_admin_id, is_direct, group_chat_id, claimed_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+     VALUES ($1, $2, TRUE, $3, $4, $5, $6, $7, $8)
      RETURNING id, category, status, created_at`,
     [
       auth.telegramId,
       category,
-      uRows[0]?.anonymous_mode ?? true,
       isDirect && requestedAdminId ? "active" : "calling",
       isDirect && requestedAdminId ? requestedAdminId : null,
       requestedAdminId,
@@ -81,7 +85,7 @@ export async function POST(req: NextRequest) {
     ]
   );
 
-  // Мгновенный сигнал боту создать тему, закрепить карточку, отправить Weriti и созвать смену!
+  await pool.query("UPDATE users SET active_order_id = $2 WHERE telegram_id = $1", [auth.telegramId, rows[0].id]);
   await emitEvent("order.created_web", "all", { orderId: rows[0].id, category });
   await emitEvent("order.created", "all", { orderId: rows[0].id, category });
   return NextResponse.json({ ok: true, order: rows[0] });

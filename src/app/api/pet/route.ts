@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { authenticateRequest } from "@/lib/auth";
 import { getPool } from "@/lib/db";
-import { applyDecay, computeStage } from "@/lib/pet";
+import { applyDecay, computeStageByLevel, xpForNextLevel } from "@/lib/pet";
 import { emitEvent } from "@/lib/audit";
 
 export const dynamic = "force-dynamic";
@@ -11,64 +11,93 @@ export async function POST(req: NextRequest) {
   if (!auth) return NextResponse.json({ error: "Нет авторизации" }, { status: 401 });
 
   const body = await req.json().catch(() => ({}));
-  const action = body.action as "paint" | "sleep" | "play";
+  const rawAction = String(body.action || "");
+  const action = rawAction === "paint" ? "food" : (rawAction as "food" | "sleep" | "play" | "clean");
   const petId = Number(body.petId);
-  if (!["paint", "sleep", "play"].includes(action) || !petId) {
-    return NextResponse.json({ error: "Некорректное действие для Капли" }, { status: 400 });
+  if (!["food", "sleep", "play", "clean"].includes(action) || !petId) {
+    return NextResponse.json({ error: "Некорректное действие для Опорыша" }, { status: 400 });
   }
 
   const pool = getPool();
   const { rows } = await pool.query("SELECT * FROM pets WHERE id = $1", [petId]);
   const pet = rows[0];
-  if (!pet) return NextResponse.json({ error: "Питомец не найден" }, { status: 404 });
+  if (!pet) return NextResponse.json({ error: "Опорыш не найден" }, { status: 404 });
 
   const isOwnerOfPet = Number(pet.owner_telegram_id) === auth.telegramId || auth.isOwner;
   if (!isOwnerOfPet) {
-    const { rows: inv } = await pool.query(
-      `SELECT 1 FROM pet_invites WHERE pet_id = $1 AND expires_at > NOW() LIMIT 1`,
-      [petId]
+    const { rows: member } = await pool.query(
+      `SELECT 1 FROM pet_members WHERE pet_id = $1 AND user_id = $2 LIMIT 1`,
+      [petId, auth.telegramId]
     );
-    const { rows: pin } = await pool.query(
-      `SELECT 1 FROM client_admins WHERE client_id = $1 AND admin_id = $2 AND active = TRUE LIMIT 1`,
-      [auth.telegramId, pet.owner_telegram_id]
-    );
-    if (!inv[0] && !pin[0]) {
-      return NextResponse.json({ error: "Приглашение истекло или нет доступа к этому питомцу" }, { status: 403 });
+    if (!member[0]) {
+      return NextResponse.json({ error: "Сначала присоединитесь к этому Опорышу по коду от админа" }, { status: 403 });
     }
   }
 
   const decayed = applyDecay(pet);
-  let { paint, sleep, mood } = decayed;
-  let xp = Math.min(100, Number(pet.xp));
+  let { food, sleep, mood, clean } = decayed;
+  let sparks = Number(pet.sparks ?? 18);
+  let level = Math.max(1, Number(pet.level ?? 1));
+  let xp = Math.max(0, Number(pet.xp ?? 0));
 
-  if (action === "paint") {
-    paint = Math.min(100, paint + 25);
-    xp = Math.min(100, xp + 2);
+  if (action === "food") {
+    if (sparks < 2) {
+      return NextResponse.json({ error: "Недостаточно искр (нужно ✦ 2). Поиграйте с Опорышем бесплатно!" }, { status: 400 });
+    }
+    sparks -= 2;
+    food = Math.min(100, food + 25);
+    xp += 20;
+  } else if (action === "clean") {
+    if (sparks < 1) {
+      return NextResponse.json({ error: "Недостаточно искр (нужно ✦ 1). Поиграйте с Опорышем бесплатно!" }, { status: 400 });
+    }
+    sparks -= 1;
+    clean = Math.min(100, clean + 30);
+    xp += 15;
   } else if (action === "sleep") {
     sleep = Math.min(100, sleep + 30);
+    xp += 10;
   } else if (action === "play") {
     mood = Math.min(100, mood + 25);
     sleep = Math.max(0, sleep - 5);
-    xp = Math.min(100, xp + 3);
+    clean = Math.max(0, clean - 5);
+    sparks = Math.min(999, sparks + 1);
+    xp += 20;
   }
 
-  const stage = computeStage(xp);
+  let xpNext = xpForNextLevel(level);
+  while (xp >= xpNext) {
+    xp -= xpNext;
+    level += 1;
+    sparks = Math.min(999, sparks + 3);
+    xpNext = xpForNextLevel(level);
+  }
+
+  const stage = computeStageByLevel(level);
   const { rows: updated } = await pool.query(
-    `UPDATE pets SET paint = $2, sleep = $3, mood = $4, xp = $5, stage = $6, last_decay_at = NOW()
-     WHERE id = $1 RETURNING *`,
-    [petId, paint, sleep, mood, xp, stage]
+    `UPDATE pets
+     SET food = $2, paint = $2, sleep = $3, mood = $4, clean = $5,
+         sparks = $6, level = $7, xp = $8, stage = $9, last_decay_at = NOW()
+     WHERE id = $1
+     RETURNING *`,
+    [petId, food, sleep, mood, clean, sparks, level, xp, stage]
   );
 
-  await emitEvent("pet.updated", "all", { petId, stage, paint, sleep, mood, xp });
+  await emitEvent("pet.updated", "all", { petId, level, xp, sparks });
   return NextResponse.json({
     ok: true,
     pet: {
       id: Number(updated[0].id),
-      stage: updated[0].stage,
+      name: updated[0].name || "Опорыш",
+      level: Number(updated[0].level),
       xp: Number(updated[0].xp),
-      paint: Number(updated[0].paint),
+      xpToNext: xpForNextLevel(Number(updated[0].level)),
+      sparks: Number(updated[0].sparks),
+      stage: updated[0].stage,
+      food: Number(updated[0].food),
       sleep: Number(updated[0].sleep),
       mood: Number(updated[0].mood),
+      clean: Number(updated[0].clean),
       hasHeadphones: Boolean(updated[0].has_headphones),
     },
   });

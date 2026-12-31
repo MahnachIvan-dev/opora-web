@@ -28,6 +28,28 @@ export async function ensureWebSchema() {
   if (globalThis.__oporaWebSchemaReady) return;
   const pool = getPool();
   await pool.query(`
+    DROP INDEX IF EXISTS uq_client_admins_one_active_main;
+
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS active_order_id BIGINT;
+    ALTER TABLE orders ADD COLUMN IF NOT EXISTS awaiting_review BOOLEAN NOT NULL DEFAULT FALSE;
+    ALTER TABLE orders ADD COLUMN IF NOT EXISTS change_requested_at TIMESTAMPTZ;
+    ALTER TABLE orders ADD COLUMN IF NOT EXISTS excluded_admin_id BIGINT;
+
+    DO $$
+    DECLARE
+      cname TEXT;
+    BEGIN
+      SELECT conname INTO cname
+      FROM pg_constraint
+      WHERE conrelid = 'orders'::regclass AND contype = 'c' AND pg_get_constraintdef(oid) LIKE '%close_requested%';
+      IF cname IS NOT NULL THEN
+        EXECUTE format('ALTER TABLE orders DROP CONSTRAINT %I', cname);
+      END IF;
+      ALTER TABLE orders ADD CONSTRAINT orders_status_check
+        CHECK (status IN ('queued', 'calling', 'active', 'close_requested', 'change_requested', 'closed', 'cancelled'));
+    EXCEPTION WHEN duplicate_object THEN NULL;
+    END $$;
+
     ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS call_interval_sec INT NOT NULL DEFAULT 60;
     ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS owner_takes_orders BOOLEAN NOT NULL DEFAULT TRUE;
     ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS snow_enabled BOOLEAN NOT NULL DEFAULT TRUE;
@@ -39,6 +61,7 @@ export async function ensureWebSchema() {
     ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS bot_welcome_entities JSONB;
     ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS bot_welcome_media_type TEXT;
     ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS bot_welcome_file_id TEXT;
+    ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS welcome_buttons JSONB NOT NULL DEFAULT '[]'::jsonb;
     ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS weriti_wait_text TEXT;
     ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS weriti_connected_text TEXT;
     ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS weriti_rated_text TEXT;
@@ -54,7 +77,26 @@ export async function ensureWebSchema() {
     ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS cast_default_pin BOOLEAN NOT NULL DEFAULT FALSE;
     ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS streak_pauses_default INT NOT NULL DEFAULT 1;
     ALTER TABLE admins ADD COLUMN IF NOT EXISTS avatar_data_url TEXT;
-    ALTER TABLE orders ADD COLUMN IF NOT EXISTS awaiting_review BOOLEAN NOT NULL DEFAULT FALSE;
+
+    ALTER TABLE pets ADD COLUMN IF NOT EXISTS name TEXT NOT NULL DEFAULT 'Опорыш';
+    ALTER TABLE pets ADD COLUMN IF NOT EXISTS level INT NOT NULL DEFAULT 1;
+    ALTER TABLE pets ADD COLUMN IF NOT EXISTS sparks INT NOT NULL DEFAULT 18;
+    ALTER TABLE pets ADD COLUMN IF NOT EXISTS food SMALLINT NOT NULL DEFAULT 80;
+    ALTER TABLE pets ADD COLUMN IF NOT EXISTS clean SMALLINT NOT NULL DEFAULT 80;
+
+    ALTER TABLE pet_invites ADD COLUMN IF NOT EXISTS used_by BIGINT;
+    ALTER TABLE pet_invites ADD COLUMN IF NOT EXISTS used_at TIMESTAMPTZ;
+    ALTER TABLE pet_invites ADD COLUMN IF NOT EXISTS revoked_at TIMESTAMPTZ;
+
+    CREATE TABLE IF NOT EXISTS pet_members (
+      id        BIGSERIAL PRIMARY KEY,
+      pet_id    BIGINT NOT NULL REFERENCES pets(id) ON DELETE CASCADE,
+      user_id   BIGINT NOT NULL REFERENCES users(telegram_id) ON DELETE CASCADE,
+      role      TEXT NOT NULL DEFAULT 'co_parent' CHECK (role IN ('owner', 'co_parent')),
+      joined_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      UNIQUE (pet_id, user_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_pet_members_user ON pet_members (user_id);
 
     CREATE TABLE IF NOT EXISTS broadcasts (
       id             BIGSERIAL PRIMARY KEY,

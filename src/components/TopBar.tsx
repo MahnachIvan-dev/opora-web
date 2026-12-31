@@ -46,13 +46,13 @@ export function TopBar({
           <div
             role="radiogroup"
             aria-label="Режим просмотра"
-            className="flex items-center bg-[#161616] border border-[#303030] rounded-[8px] p-0.5 text-[12px] font-bold"
+            className="flex items-center bg-[#161616] border border-[#303030] rounded-[8px] p-0.5 text-[12px] font-extrabold"
           >
             {(
               [
-                { id: "owner", label: "Владелец" },
-                { id: "admin", label: "Смена" },
-                { id: "client", label: "Клиент" },
+                { id: "client", label: "ПЗ" },
+                { id: "admin", label: "АДМ" },
+                { id: "owner", label: "ВЛД" },
               ] as const
             ).map((opt) => (
               <button
@@ -60,7 +60,7 @@ export function TopBar({
                 role="radio"
                 aria-checked={activeRole === opt.id}
                 onClick={() => onSwitchRole(opt.id)}
-                className={`px-2 py-1 rounded-[6px] transition-colors duration-200 ${
+                className={`px-2.5 py-1 rounded-[6px] transition-colors duration-200 ${
                   activeRole === opt.id ? "bg-[#ff8a1f] text-black" : "text-[#a6a6a6]"
                 }`}
               >

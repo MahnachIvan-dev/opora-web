@@ -15,16 +15,35 @@ export async function POST(req: NextRequest) {
 
   const body = await req.json().catch(() => ({}));
   const orderId = Number(body.orderId);
-  const action = body.action === "keep" ? "keep" : body.action === "return" ? "return" : "close";
+  const action =
+    body.action === "keep"
+      ? "keep"
+      : body.action === "return"
+      ? "return"
+      : body.action === "approve_change"
+      ? "approve_change"
+      : "close";
   if (!orderId) return NextResponse.json({ error: "Не указан номер заказа" }, { status: 400 });
 
   const pool = getPool();
 
   if (action === "keep") {
-    await pool.query(`UPDATE orders SET status = 'active' WHERE id = $1 AND status = 'close_requested'`, [orderId]);
+    await pool.query(
+      `UPDATE orders SET status = 'active' WHERE id = $1 AND status IN ('close_requested', 'change_requested')`,
+      [orderId]
+    );
     await logAudit(auth.telegramId, auth.isOwner ? "owner" : "admin", "order.keep", "order", orderId);
     await emitEvent("order.updated", "all", { orderId, status: "active" });
     return NextResponse.json({ ok: true, status: "active" });
+  }
+
+  if (action === "approve_change") {
+    try {
+      const botRes = await callBotInternal("/internal/approve-change", { orderId, adminId: auth.telegramId });
+      if (botRes) return NextResponse.json({ ok: true, status: "changed" });
+    } catch {}
+    await emitEvent("order.approve_change_web", "all", { orderId, adminId: auth.telegramId });
+    return NextResponse.json({ ok: true, status: "changed" });
   }
 
   if (action === "return") {
