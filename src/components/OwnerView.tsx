@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   BarChart2, Users, MessagesSquare, Heart, SlidersHorizontal, Sparkles, Send, Droplet,
   UserPlus, ChevronDown, Star, Check, Plus, Minus, Database, AlertTriangle, Trash2, Copy, ImagePlus, X
@@ -95,18 +95,22 @@ function SpecSwitch({
 
 export function OwnerView({
   data,
+  tab,
+  onTabChange,
   apiFetch,
   onMutateData,
   onReload,
   onNotify,
 }: {
   data: any;
+  tab: string;
+  onTabChange: (t: string) => void;
   apiFetch: (path: string, init?: RequestInit) => Promise<any>;
   onMutateData: (updater: (prev: any) => any) => void;
   onReload: (silent?: boolean) => Promise<void>;
   onNotify: (msg: string) => void;
 }) {
-  const [tab, setTab] = useState("summary");
+  const settingsReqRef = useRef(0);
   const [selectedDayIdx, setSelectedDayIdx] = useState<number | null>(null);
   const [expandedAdmin, setExpandedAdmin] = useState<number | null>(null);
   const [showAddAdmin, setShowAddAdmin] = useState(false);
@@ -232,8 +236,10 @@ export function OwnerView({
   async function updateSettings(patch: Record<string, unknown>, notice?: string) {
     playBlip("toggle");
     (window as any).Telegram?.WebApp?.HapticFeedback?.selectionChanged?.();
+    const myReq = ++settingsReqRef.current;
     onMutateData((prev) => ({
       ...prev,
+      callMode: patch.call_mode != null ? String(patch.call_mode) : prev.callMode,
       snowEnabled: patch.snow_enabled != null ? Boolean(patch.snow_enabled) : prev.snowEnabled,
       ownerData: prev.ownerData
         ? { ...prev.ownerData, settings: { ...prev.ownerData.settings, ...patch } }
@@ -242,16 +248,20 @@ export function OwnerView({
     if (notice) onNotify(notice);
     try {
       const res = await apiFetch("/api/settings", { method: "PUT", body: JSON.stringify(patch) });
-      if (res.settings) {
+      // Применяем ответ сервера только если это ПОСЛЕДНИЙ клик (защита от прыжков при быстрых нажатиях!)
+      if (res.settings && myReq === settingsReqRef.current) {
         onMutateData((prev) => ({
           ...prev,
+          callMode: res.settings.call_mode ?? prev.callMode,
           snowEnabled: Boolean(res.settings.snow_enabled ?? true),
           ownerData: prev.ownerData ? { ...prev.ownerData, settings: res.settings } : prev.ownerData,
         }));
       }
     } catch (e: any) {
-      onNotify(e.message);
-      await onReload(true);
+      if (myReq === settingsReqRef.current) {
+        onNotify(e.message);
+        await onReload(true);
+      }
     }
   }
 
@@ -1623,10 +1633,28 @@ export function OwnerView({
       {/* 8. ОПОРЫШ ВЛАДЕЛЬЦА */}
       {tab === "pet" && (
         <PetView
-          pets={data.pets || []}
+          pets={data.staffPets ?? data.pets ?? []}
           streakDays={data.streak?.currentDays ?? 0}
           canCreateCode
           onNotify={onNotify}
+          onCustomize={async (petId, patch) => {
+            onMutateData((prev) => ({
+              ...prev,
+              pets: (prev.pets || []).map((p: any) => (p.id === petId ? { ...p, ...patch } : p)),
+              staffPets: (prev.staffPets || []).map((p: any) => (p.id === petId ? { ...p, ...patch } : p)),
+              clientPets: (prev.clientPets || []).map((p: any) => (p.id === petId ? { ...p, ...patch } : p)),
+            }));
+            try {
+              await apiFetch("/api/pet", {
+                method: "PATCH",
+                body: JSON.stringify({ petId, ...patch }),
+              });
+              onNotify("Имя и цвет Опорыша сохранены");
+            } catch (e: any) {
+              onNotify(e.message);
+              await onReload(true);
+            }
+          }}
           onCare={async (petId, action) => {
             try {
               const res = await apiFetch("/api/pet", { method: "POST", body: JSON.stringify({ petId, action }) });
@@ -1634,6 +1662,8 @@ export function OwnerView({
                 onMutateData((prev) => ({
                   ...prev,
                   pets: (prev.pets || []).map((p: any) => (p.id === petId ? { ...p, ...res.pet } : p)),
+                  staffPets: (prev.staffPets || []).map((p: any) => (p.id === petId ? { ...p, ...res.pet } : p)),
+                  clientPets: (prev.clientPets || []).map((p: any) => (p.id === petId ? { ...p, ...res.pet } : p)),
                 }));
               }
             } catch (e: any) {
@@ -1650,7 +1680,7 @@ export function OwnerView({
       {/* 8 вкладок в 2 ряда по 4 (точно по разделам 02, 14, 17 PDF) */}
       <BottomNav
         activeId={tab}
-        onChange={setTab}
+        onChange={onTabChange}
         items={[
           { id: "summary", label: "Сводка", icon: <BarChart2 className="w-5 h-5" /> },
           { id: "team", label: "Команда", icon: <Users className="w-5 h-5" />, badge: owner?.pendingVacations?.length || 0 },

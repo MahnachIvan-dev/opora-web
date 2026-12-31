@@ -89,6 +89,7 @@ export async function POST(req: NextRequest) {
     pet: {
       id: Number(updated[0].id),
       name: updated[0].name || "Опорыш",
+      color: updated[0].color || "#ff8a1f",
       level: Number(updated[0].level),
       xp: Number(updated[0].xp),
       xpToNext: xpForNextLevel(Number(updated[0].level)),
@@ -99,6 +100,62 @@ export async function POST(req: NextRequest) {
       mood: Number(updated[0].mood),
       clean: Number(updated[0].clean),
       hasHeadphones: Boolean(updated[0].has_headphones),
+    },
+  });
+}
+
+
+export async function PATCH(req: NextRequest) {
+  const auth = await authenticateRequest(req);
+  if (!auth) return NextResponse.json({ error: "Нет авторизации" }, { status: 401 });
+
+  const body = await req.json().catch(() => ({}));
+  const petId = Number(body.petId);
+  if (!petId) return NextResponse.json({ error: "Не указан Опорыш" }, { status: 400 });
+
+  const pool = getPool();
+  const { rows } = await pool.query("SELECT * FROM pets WHERE id = $1", [petId]);
+  const pet = rows[0];
+  if (!pet) return NextResponse.json({ error: "Опорыш не найден" }, { status: 404 });
+
+  const isOwnerOfPet = Number(pet.owner_telegram_id) === auth.telegramId || auth.isOwner;
+  if (!isOwnerOfPet) {
+    const { rows: member } = await pool.query(
+      "SELECT 1 FROM pet_members WHERE pet_id = $1 AND user_id = $2 LIMIT 1",
+      [petId, auth.telegramId]
+    );
+    if (!member[0]) {
+      return NextResponse.json({ error: "Настраивать Опорыша могут только его родители" }, { status: 403 });
+    }
+  }
+
+  let nextName = pet.name || "Опорыш";
+  if (typeof body.name === "string") {
+    const cleaned = body.name.replace(/\s+/g, " ").trim().slice(0, 24);
+    if (cleaned.length > 0) nextName = cleaned;
+  }
+
+  let nextColor = pet.color || "#ff8a1f";
+  if (typeof body.color === "string") {
+    const raw = body.color.trim();
+    if (/^#[0-9a-fA-F]{6}$/.test(raw)) {
+      nextColor = raw.toLowerCase();
+    }
+  }
+
+  const { rows: updated } = await pool.query(
+    "UPDATE pets SET name = $2, color = $3 WHERE id = $1 RETURNING *",
+    [petId, nextName, nextColor]
+  );
+
+  await emitEvent("pet.updated", "all", { petId, name: nextName, color: nextColor });
+
+  return NextResponse.json({
+    ok: true,
+    pet: {
+      id: Number(updated[0].id),
+      name: updated[0].name || "Опорыш",
+      color: updated[0].color || "#ff8a1f",
     },
   });
 }

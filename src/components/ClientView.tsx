@@ -21,20 +21,21 @@ const WEEK_DAYS = ["Вс", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб"];
 
 export function ClientView({
   data,
-  initialTab,
+  tab,
+  onTabChange,
   apiFetch,
   onMutateData,
   onReload,
   onNotify,
 }: {
   data: any;
-  initialTab?: string;
+  tab: string;
+  onTabChange: (t: string) => void;
   apiFetch: (path: string, init?: RequestInit) => Promise<any>;
   onMutateData: (updater: (prev: any) => any) => void;
   onReload: (silent?: boolean) => Promise<void>;
   onNotify: (msg: string) => void;
 }) {
-  const [tab, setTab] = useState(initialTab || "admins");
   const [filter, setFilter] = useState<"all" | "chat" | "tarot">("all");
   const [starsMain, setStarsMain] = useState<number>(5);
   const [starsTemp, setStarsTemp] = useState<number>(5);
@@ -536,9 +537,27 @@ export function ClientView({
       {/* ВКЛАДКА 4: ОПОРЫШ (совместный с админом по коду!) */}
       {tab === "pet" && (
         <PetView
-          pets={data.pets || []}
+          pets={data.clientPets ?? data.pets ?? []}
           streakDays={streakCount}
           onNotify={onNotify}
+          onCustomize={async (petId, patch) => {
+            onMutateData((prev) => ({
+              ...prev,
+              pets: (prev.pets || []).map((p: any) => (p.id === petId ? { ...p, ...patch } : p)),
+              clientPets: (prev.clientPets || []).map((p: any) => (p.id === petId ? { ...p, ...patch } : p)),
+              staffPets: (prev.staffPets || []).map((p: any) => (p.id === petId ? { ...p, ...patch } : p)),
+            }));
+            try {
+              await apiFetch("/api/pet", {
+                method: "PATCH",
+                body: JSON.stringify({ petId, ...patch }),
+              });
+              onNotify("Имя и цвет Опорыша сохранены");
+            } catch (e: any) {
+              onNotify(e.message);
+              await onReload(true);
+            }
+          }}
           onCare={async (petId, action) => {
             try {
               const res = await apiFetch("/api/pet", { method: "POST", body: JSON.stringify({ petId, action }) });
@@ -546,6 +565,8 @@ export function ClientView({
                 onMutateData((prev) => ({
                   ...prev,
                   pets: (prev.pets || []).map((p: any) => (p.id === petId ? { ...p, ...res.pet } : p)),
+                  clientPets: (prev.clientPets || []).map((p: any) => (p.id === petId ? { ...p, ...res.pet } : p)),
+                  staffPets: (prev.staffPets || []).map((p: any) => (p.id === petId ? { ...p, ...res.pet } : p)),
                 }));
               }
             } catch (e: any) {
@@ -568,7 +589,7 @@ export function ClientView({
 
       <BottomNav
         activeId={tab}
-        onChange={setTab}
+        onChange={onTabChange}
         items={[
           { id: "admins", label: "Админы", icon: <Home className="w-5 h-5" /> },
           { id: "rate", label: "Оценка", icon: <Star className="w-5 h-5" />, badge: data.unratedOrder ? 1 : 0 },

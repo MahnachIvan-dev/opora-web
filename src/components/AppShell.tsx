@@ -10,13 +10,20 @@ import { AdminView } from "./AdminView";
 import { OwnerView } from "./OwnerView";
 import { initSoundPreference, playBlip, setSoundEnabled } from "@/lib/sound";
 
+type RoleMode = "client" | "admin" | "owner";
+
 export function AppShell() {
   const [data, setData] = useState<any>(null);
   const [error, setError] = useState<string | null>(null);
-  const [viewMode, setViewMode] = useState<"client" | "admin" | "owner">("owner");
-  const [initialTab, setInitialTab] = useState<string | undefined>(undefined);
-  const [soundOn, setSoundOn] = useState<boolean>(false);
+  const [viewMode, setViewMode] = useState<RoleMode>("owner");
+  const [roleInitialized, setRoleInitialized] = useState<boolean>(false);
 
+  // Сохраняем выбранную вкладку отдельно для каждой роли — переключение ролей никогда не сбрасывает вкладку!
+  const [ownerTab, setOwnerTab] = useState<string>("summary");
+  const [adminTab, setAdminTab] = useState<string>("chats");
+  const [clientTab, setClientTab] = useState<string>("admins");
+
+  const [soundOn, setSoundOn] = useState<boolean>(false);
   const [minDelayDone, setMinDelayDone] = useState<boolean>(false);
   const [loaderPhase, setLoaderPhase] = useState<"shown" | "exiting" | "hidden">("shown");
   const [loaderProgress, setLoaderProgress] = useState<number>(25);
@@ -26,8 +33,15 @@ export function AppShell() {
   const toastTimers = useRef<number[]>([]);
 
   const initDataRef = useRef<string>("");
-  const loadingRef = useRef<boolean>(false);
-  const debounceTimer = useRef<number | null>(null);
+  const viewModeRef = useRef<RoleMode>("owner");
+  const abortCtrlRef = useRef<AbortController | null>(null);
+  const reqSeqRef = useRef<number>(0);
+  const mutationEpochRef = useRef<number>(0);
+  const pendingMutationsRef = useRef<number>(0);
+  const lastMutationAtRef = useRef<number>(0);
+  const lastBootstrapAtRef = useRef<number>(0);
+  const sseConnectedRef = useRef<boolean>(false);
+  const debounceTimerRef = useRef<number | null>(null);
 
   const notify = useCallback((msg: string) => {
     toastTimers.current.forEach((t) => window.clearTimeout(t));
@@ -42,14 +56,27 @@ export function AppShell() {
     toastTimers.current = [t1, t2];
   }, []);
 
-  const apiFetch = useCallback(
-    async (path: string, init?: RequestInit) => {
-      const headers: Record<string, string> = {
-        "Content-Type": "application/json",
-        "x-telegram-init-data": initDataRef.current,
-        "x-view-mode": viewMode,
-        "x-dev-role": viewMode,
-      };
+  // Стабильный apiFetch (НЕ пересоздаётся при переключении ролей -> SSE и эффекты не перезапускаются!)
+  const apiFetch = useCallback(async (path: string, init?: RequestInit) => {
+    const method = (init?.method || "GET").toUpperCase();
+    const isMutation = method !== "GET" && method !== "HEAD";
+
+    if (isMutation) {
+      mutationEpochRef.current += 1;
+      pendingMutationsRef.current += 1;
+      lastMutationAtRef.current = Date.now();
+      // Прерываем любые устаревшие фоновые запросы bootstrap, чтобы они не перезаписали экран!
+      abortCtrlRef.current?.abort();
+    }
+
+    const headers: Record<string, string> = {
+      "Content-Type": "application/json",
+      "x-telegram-init-data": initDataRef.current,
+      "x-view-mode": viewModeRef.current,
+      "x-dev-role": viewModeRef.current,
+    };
+
+    try {
       const res = await fetch(path, {
         ...init,
         cache: "no-store",
@@ -58,51 +85,110 @@ export function AppShell() {
       const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error || "Не удалось выполнить запрос");
       return json;
-    },
-    [viewMode]
-  );
-
-  const loadBootstrap = useCallback(
-    async (silent = false) => {
-      if (loadingRef.current && silent) return;
-      loadingRef.current = true;
-      try {
-        const params = new URLSearchParams(window.location.search);
-        const startParam = (window as any).Telegram?.WebApp?.initDataUnsafe?.start_param || "";
-        const petToken = startParam.startsWith("pet_") ? startParam.slice(4) : params.get("petToken") || "";
-        const urlTab = params.get("tab") || (petToken ? "pet" : undefined);
-        if (urlTab) setInitialTab(urlTab);
-
-        const query = petToken ? `?petToken=${encodeURIComponent(petToken)}` : "";
-        const res = await apiFetch(`/api/bootstrap${query}`);
-        setData(res);
-        setLoaderProgress(100);
-        setError(null);
-      } catch (e: any) {
-        if (!silent) {
-          setError(e.message || "Не удалось загрузить данные");
-          setLoaderPhase("hidden");
-        }
-      } finally {
-        loadingRef.current = false;
+    } finally {
+      if (isMutation) {
+        pendingMutationsRef.current = Math.max(0, pendingMutationsRef.current - 1);
+        lastMutationAtRef.current = Date.now();
       }
-    },
-    [apiFetch]
-  );
+    }
+  }, []);
+
+  // Безопасная загрузка bootstrap с защитой от гонок (AbortController + reqSeq + mutationEpoch)
+  const loadBootstrap = useCallback(async (silent = false) => {
+    // Не перебиваем активные нажатия кнопок фоновыми опросами!
+    if (silent && (pendingMutationsRef.current > 0 || Date.now() - lastMutationAtRef.current < 1200)) {
+      return;
+    }
+
+    abortCtrlRef.current?.abort();
+    const controller = new AbortController();
+    abortCtrlRef.current = controller;
+
+    const mySeq = ++reqSeqRef.current;
+    const startEpoch = mutationEpochRef.current;
+
+    try {
+      const headers: Record<string, string> = {
+        "Content-Type": "application/json",
+        "x-telegram-init-data": initDataRef.current,
+        "x-view-mode": viewModeRef.current,
+        "x-dev-role": viewModeRef.current,
+      };
+
+      const res = await fetch("/api/bootstrap", {
+        cache: "no-store",
+        headers,
+        signal: controller.signal,
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json.error || "Не удалось загрузить данные");
+
+      // Если за время запроса пользователь нажал кнопку или ушёл более свежий запрос — ОТБРАСЫВАЕМ старый ответ!
+      if (mySeq !== reqSeqRef.current || startEpoch !== mutationEpochRef.current) {
+        return;
+      }
+
+      lastBootstrapAtRef.current = Date.now();
+
+      setRoleInitialized((inited) => {
+        if (!inited && json?.me?.role) {
+          const initialRole = json.me.role as RoleMode;
+          viewModeRef.current = initialRole;
+          setViewMode(initialRole);
+          return true;
+        }
+        return inited;
+      });
+
+      setData(json);
+      setLoaderProgress(100);
+      setError(null);
+    } catch (e: any) {
+      if (e?.name === "AbortError") return;
+      if (!silent) {
+        setError(e.message || "Не удалось загрузить данные");
+        setLoaderPhase("hidden");
+      }
+    }
+  }, []);
 
   const scheduleFastSync = useCallback(() => {
-    if (debounceTimer.current) window.clearTimeout(debounceTimer.current);
-    debounceTimer.current = window.setTimeout(() => {
+    if (debounceTimerRef.current) window.clearTimeout(debounceTimerRef.current);
+    debounceTimerRef.current = window.setTimeout(() => {
       loadBootstrap(true);
-    }, 120);
+    }, 350);
   }, [loadBootstrap]);
 
+  // Оптимистичное обновление состояния тоже поднимает mutationEpoch и отменяет старые фоновые опросы!
   const mutateData = useCallback((updater: (prev: any) => any) => {
+    mutationEpochRef.current += 1;
+    lastMutationAtRef.current = Date.now();
+    abortCtrlRef.current?.abort();
     setData((prev: any) => (prev ? updater(prev) : prev));
   }, []);
 
+  // Однократная инициализация Telegram WebApp, URL-параметров и лоадера
   useEffect(() => {
     setSoundOn(initSoundPreference());
+
+    const tg = (window as any).Telegram?.WebApp;
+    if (tg) {
+      tg.ready();
+      tg.expand();
+      tg.setHeaderColor?.("#000000");
+      tg.setBackgroundColor?.("#000000");
+      initDataRef.current = tg.initData || "";
+    }
+
+    const params = new URLSearchParams(window.location.search);
+    const startParam = tg?.initDataUnsafe?.start_param || "";
+    const urlTab = params.get("tab") || (startParam.startsWith("pet_") ? "pet" : "");
+    if (urlTab) {
+      setClientTab(urlTab);
+    }
+
+    loadBootstrap(false);
+
     const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
     if (reduced) {
       setLoaderProgress(100);
@@ -117,7 +203,7 @@ export function AppShell() {
       window.clearTimeout(p2);
       window.clearTimeout(done);
     };
-  }, []);
+  }, [loadBootstrap]);
 
   useEffect(() => {
     if (data && minDelayDone && loaderPhase === "shown") {
@@ -132,24 +218,18 @@ export function AppShell() {
     }
   }, [data, minDelayDone, loaderPhase]);
 
-  useEffect(() => {
-    const tg = (window as any).Telegram?.WebApp;
-    if (tg) {
-      tg.ready();
-      tg.expand();
-      tg.setHeaderColor?.("#000000");
-      tg.setBackgroundColor?.("#000000");
-      initDataRef.current = tg.initData || "";
-    }
-    loadBootstrap(false);
-  }, [loadBootstrap]);
-
-  // Сверхбыстрая синхронизация: SSE + мгновенный синк при фокусе + лёгкий 3.5с фоллбэк
+  // Единая долгоживущая подписка на SSE (НЕ переподключается при смене ролей!) + бережный фоновый синк
   useEffect(() => {
     const sseBase = process.env.NEXT_PUBLIC_SSE_URL?.replace(/\/$/, "") || "";
     let es: EventSource | null = null;
     try {
       es = new EventSource(`${sseBase}/api/stream`);
+      es.onopen = () => {
+        sseConnectedRef.current = true;
+      };
+      es.onerror = () => {
+        sseConnectedRef.current = false;
+      };
       const refreshEvents = [
         "order.created",
         "order.created_web",
@@ -175,20 +255,27 @@ export function AppShell() {
     } catch {}
 
     const onVisible = () => {
-      if (document.visibilityState === "visible") loadBootstrap(true);
+      if (document.visibilityState === "visible" && Date.now() - lastBootstrapAtRef.current > 4000) {
+        loadBootstrap(true);
+      }
     };
     window.addEventListener("focus", onVisible);
     document.addEventListener("visibilitychange", onVisible);
 
-    const fastPoll = setInterval(() => {
-      if (document.visibilityState === "visible") {
+    // Бережный фоллбэк: 25с если SSE живой, 9с если SSE отвалился (не забивает БД и не тормозит кнопки!)
+    const safetyPoll = window.setInterval(() => {
+      if (document.visibilityState !== "visible") return;
+      const intervalNeeded = sseConnectedRef.current ? 25_000 : 9_000;
+      if (Date.now() - lastBootstrapAtRef.current >= intervalNeeded) {
         loadBootstrap(true);
       }
-    }, 3_500);
+    }, 5_000);
 
     return () => {
       es?.close();
-      clearInterval(fastPoll);
+      sseConnectedRef.current = false;
+      window.clearInterval(safetyPoll);
+      if (debounceTimerRef.current) window.clearTimeout(debounceTimerRef.current);
       window.removeEventListener("focus", onVisible);
       document.removeEventListener("visibilitychange", onVisible);
     };
@@ -217,9 +304,12 @@ export function AppShell() {
     );
   }
 
-  const role = (data?.me?.role || "client") as "client" | "admin" | "owner";
-  const roleLabel = role === "owner" ? "Владелец" : role === "admin" ? "Админ" : "Клиент";
   const canSwitchRole = Boolean(data?.me?.isOwner || data?.devBypass);
+  // КРИТИЧНО: если пользователь владелец (или dev), роль ВСЕГДА берётся из viewMode — никакой фоновый ответ не переключит её обратно!
+  const role: RoleMode = canSwitchRole
+    ? viewMode
+    : ((data?.me?.role || "client") as RoleMode);
+  const roleLabel = role === "owner" ? "Владелец" : role === "admin" ? "Админ" : "Клиент";
 
   return (
     <main className="min-h-screen bg-black text-white relative">
@@ -244,9 +334,12 @@ export function AppShell() {
               notify(next ? "Звук включён" : "Звук выключен");
             }}
             onSwitchRole={(r) => {
+              if (r === viewModeRef.current) return;
               playBlip("toggle");
+              (window as any).Telegram?.WebApp?.HapticFeedback?.selectionChanged?.();
+              // Мгновенное переключение 0мс без сетевых запросов и без перезапуска SSE!
+              viewModeRef.current = r;
               setViewMode(r);
-              mutateData((prev) => ({ ...prev, me: { ...prev.me, role: r } }));
               window.scrollTo({ top: 0 });
             }}
           />
@@ -254,6 +347,8 @@ export function AppShell() {
           {role === "owner" && (
             <OwnerView
               data={data}
+              tab={ownerTab}
+              onTabChange={setOwnerTab}
               apiFetch={apiFetch}
               onMutateData={mutateData}
               onReload={loadBootstrap}
@@ -263,6 +358,8 @@ export function AppShell() {
           {role === "admin" && (
             <AdminView
               data={data}
+              tab={adminTab}
+              onTabChange={setAdminTab}
               apiFetch={apiFetch}
               onMutateData={mutateData}
               onReload={loadBootstrap}
@@ -272,7 +369,8 @@ export function AppShell() {
           {role === "client" && (
             <ClientView
               data={data}
-              initialTab={initialTab}
+              tab={clientTab}
+              onTabChange={setClientTab}
               apiFetch={apiFetch}
               onMutateData={mutateData}
               onReload={loadBootstrap}

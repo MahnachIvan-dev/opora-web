@@ -361,3 +361,92 @@ body {
     display: none !important;
   }
 }
+
+
+/* 9. 2D-Тамагочи «Опорыш» — живые анимации */
+@keyframes oporyshIdle {
+  0%, 100% {
+    transform: translateY(0px) scale(1, 1);
+  }
+  50% {
+    transform: translateY(-4px) scale(1.025, 0.978);
+  }
+}
+.oporysh-idle {
+  transform-box: fill-box;
+  transform-origin: center bottom;
+  animation: oporyshIdle 3s ease-in-out infinite;
+}
+
+@keyframes oporyshJump {
+  0% { transform: translateY(0) scale(1, 1) rotate(0deg); }
+  18% { transform: translateY(6px) scale(1.1, 0.88) rotate(-4deg); }
+  50% { transform: translateY(-24px) scale(0.93, 1.09) rotate(5deg); }
+  78% { transform: translateY(4px) scale(1.06, 0.94) rotate(-2deg); }
+  100% { transform: translateY(0) scale(1, 1) rotate(0deg); }
+}
+.oporysh-jump {
+  transform-box: fill-box;
+  transform-origin: center bottom;
+  animation: oporyshJump 0.72s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes oporyshCleanWiggle {
+  0%, 100% { transform: rotate(0deg) scale(1); }
+  20% { transform: rotate(-6deg) scale(1.03, 0.97); }
+  45% { transform: rotate(6deg) scale(0.97, 1.03); }
+  70% { transform: rotate(-4deg) scale(1.02, 0.98); }
+}
+.oporysh-clean {
+  transform-box: fill-box;
+  transform-origin: center bottom;
+  animation: oporyshCleanWiggle 0.9s ease-in-out both;
+}
+
+@keyframes oporyshNap {
+  0%, 100% { transform: rotate(-6deg) translateY(5px) scale(1.02, 0.96); }
+  50% { transform: rotate(-7deg) translateY(7px) scale(1.05, 0.93); }
+}
+.oporysh-nap {
+  transform-box: fill-box;
+  transform-origin: center bottom;
+  animation: oporyshNap 3.4s ease-in-out infinite;
+}
+
+@keyframes bubbleRise {
+  0% { transform: translateY(10px) scale(0.4); opacity: 0; }
+  25% { opacity: 0.95; }
+  100% { transform: translateY(-54px) scale(1.15); opacity: 0; }
+}
+.oporysh-bubble {
+  animation: bubbleRise 1.15s ease-out forwards;
+}
+
+@keyframes zzzFloat {
+  0% { transform: translate(0, 6px) scale(0.7); opacity: 0; }
+  30% { opacity: 0.95; }
+  100% { transform: translate(16px, -36px) scale(1.15); opacity: 0; }
+}
+.oporysh-zzz {
+  animation: zzzFloat 2.1s ease-out infinite;
+}
+
+@keyframes treatFall {
+  0% { transform: translateY(-58px) scale(0.85) rotate(-18deg); opacity: 0; }
+  25% { opacity: 1; }
+  75% { transform: translateY(28px) scale(1) rotate(12deg); opacity: 1; }
+  100% { transform: translateY(42px) scale(0.3) rotate(25deg); opacity: 0; }
+}
+.oporysh-treat {
+  animation: treatFall 0.65s ease-in forwards;
+}
+
+@keyframes oporyshFlameSway {
+  0%, 100% { transform: scale(1, 1) skewX(-2deg); }
+  50% { transform: scale(0.95, 1.07) skewX(3deg); }
+}
+.oporysh-flame {
+  transform-box: fill-box;
+  transform-origin: center bottom;
+  animation: oporyshFlameSway 1.25s ease-in-out infinite;
+}

@@ -67,18 +67,21 @@ function processAvatarToBwSmiley(file: File): Promise<string> {
 
 export function AdminView({
   data,
+  tab,
+  onTabChange,
   apiFetch,
   onMutateData,
   onReload,
   onNotify,
 }: {
   data: any;
+  tab: string;
+  onTabChange: (t: string) => void;
   apiFetch: (path: string, init?: RequestInit) => Promise<any>;
   onMutateData: (updater: (prev: any) => any) => void;
   onReload: (silent?: boolean) => Promise<void>;
   onNotify: (msg: string) => void;
 }) {
-  const [tab, setTab] = useState("chats");
   const [monthOffset, setMonthOffset] = useState<0 | 1>(0);
   const [selectedDates, setSelectedDates] = useState<string[]>([]);
 
@@ -367,10 +370,28 @@ export function AdminView({
 
       {tab === "pet" && (
         <PetView
-          pets={data.pets || []}
+          pets={data.staffPets ?? data.pets ?? []}
           streakDays={data.streak?.currentDays ?? 0}
           canCreateCode
           onNotify={onNotify}
+          onCustomize={async (petId, patch) => {
+            onMutateData((prev) => ({
+              ...prev,
+              pets: (prev.pets || []).map((p: any) => (p.id === petId ? { ...p, ...patch } : p)),
+              staffPets: (prev.staffPets || []).map((p: any) => (p.id === petId ? { ...p, ...patch } : p)),
+              clientPets: (prev.clientPets || []).map((p: any) => (p.id === petId ? { ...p, ...patch } : p)),
+            }));
+            try {
+              await apiFetch("/api/pet", {
+                method: "PATCH",
+                body: JSON.stringify({ petId, ...patch }),
+              });
+              onNotify("Имя и цвет Опорыша сохранены");
+            } catch (e: any) {
+              onNotify(e.message);
+              await onReload(true);
+            }
+          }}
           onCare={async (petId, action) => {
             try {
               const res = await apiFetch("/api/pet", { method: "POST", body: JSON.stringify({ petId, action }) });
@@ -378,6 +399,8 @@ export function AdminView({
                 onMutateData((prev) => ({
                   ...prev,
                   pets: (prev.pets || []).map((p: any) => (p.id === petId ? { ...p, ...res.pet } : p)),
+                  staffPets: (prev.staffPets || []).map((p: any) => (p.id === petId ? { ...p, ...res.pet } : p)),
+                  clientPets: (prev.clientPets || []).map((p: any) => (p.id === petId ? { ...p, ...res.pet } : p)),
                 }));
               }
             } catch (e: any) {
@@ -444,7 +467,7 @@ export function AdminView({
 
       <BottomNav
         activeId={tab}
-        onChange={setTab}
+        onChange={onTabChange}
         items={[
           { id: "chats", label: "Чаты", icon: <MessageSquare className="w-5 h-5" />, badge: urgentCount },
           { id: "vacation", label: "Отдых", icon: <Calendar className="w-5 h-5" /> },

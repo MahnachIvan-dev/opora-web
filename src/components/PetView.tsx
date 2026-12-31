@@ -1,13 +1,14 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Sparkles, Flame, Copy, Check, KeyRound } from "lucide-react";
-import { PetCanvas3D } from "./PetCanvas3D";
+import { Sparkles, Flame, Copy, Check, KeyRound, Pencil, X } from "lucide-react";
+import { PetArt2D, PET_COLOR_PRESETS, buildPetPalette } from "./PetArt2D";
 import { playBlip } from "@/lib/sound";
 
 export interface SharedPet {
   id: number;
   name: string;
+  color: string;
   ownerName: string;
   isOwnerOfPet: boolean;
   level: number;
@@ -74,6 +75,7 @@ export function PetView({
   streakDays = 0,
   canCreateCode,
   onCare,
+  onCustomize,
   onCreateInvite,
   onJoinByCode,
   onNotify,
@@ -82,6 +84,7 @@ export function PetView({
   streakDays?: number;
   canCreateCode?: boolean;
   onCare: (petId: number, action: "food" | "sleep" | "play" | "clean") => Promise<void>;
+  onCustomize?: (petId: number, patch: { name: string; color: string }) => Promise<void>;
   onCreateInvite?: () => Promise<{ code: string; expiresAt: string } | null>;
   onJoinByCode?: (code: string) => Promise<boolean>;
   onNotify?: (msg: string) => void;
@@ -90,6 +93,12 @@ export function PetView({
   const [busy, setBusy] = useState(false);
   const [animMode, setAnimMode] = useState<"idle" | "eat" | "hop" | "nap" | "clean">("idle");
   const [animTrigger, setAnimTrigger] = useState(0);
+
+  // Редактор имени и цвета Опорыша (с живым предпросмотром!)
+  const [editing, setEditing] = useState(false);
+  const [draftName, setDraftName] = useState("");
+  const [draftColor, setDraftColor] = useState("#ff8a1f");
+  const [savingCustom, setSavingCustom] = useState(false);
 
   const [generatedCode, setGeneratedCode] = useState<{ code: string; expiresAt: string } | null>(null);
   const [copied, setCopied] = useState(false);
@@ -105,6 +114,13 @@ export function PetView({
     }
   }, [pets.length, selectedIdx]);
 
+  useEffect(() => {
+    if (pet && !editing) {
+      setDraftName(pet.name || "Опорыш");
+      setDraftColor(pet.color || "#ff8a1f");
+    }
+  }, [pet?.id, pet?.name, pet?.color, editing]);
+
   async function handleJoin() {
     if (!onJoinByCode || !joinCode.trim() || joining) return;
     setJoining(true);
@@ -119,7 +135,19 @@ export function PetView({
     }
   }
 
-  // Если у ПЗ ещё нет совместного Опорыша — показываем экран ввода одноразового кода от админа
+  async function handleSaveCustom() {
+    if (!pet || !onCustomize || savingCustom) return;
+    const cleanName = draftName.trim() || "Опорыш";
+    setSavingCustom(true);
+    try {
+      await onCustomize(pet.id, { name: cleanName, color: draftColor });
+      playBlip("success");
+      setEditing(false);
+    } finally {
+      setSavingCustom(false);
+    }
+  }
+
   if (!pet) {
     return (
       <div className="px-4 pt-4 pb-28 space-y-5 m-in">
@@ -128,7 +156,7 @@ export function PetView({
             <div className="text-[11px] font-extrabold tracking-widest text-[#ff8a1f] uppercase">ТАМАГОЧИ</div>
             <h1 className="opora-h1 text-[28px] mt-1">Опорыш</h1>
             <p className="text-[14px] text-[#a6a6a6] mt-2 leading-relaxed">
-              Опорыша растят вместе с админом. Попросите у своего админа одноразовый код на 2 часа и введите его ниже — вы станете со-родителем и сможете кормить, играть и заботиться о нём вместе.
+              Опорыша растят вместе с админом. Попросите у своего админа одноразовый код на 2 часа и введите его ниже — вы станете со-родителем и сможете кормить, играть, давать имя и менять цвет вместе.
             </p>
           </div>
 
@@ -152,6 +180,10 @@ export function PetView({
       </div>
     );
   }
+
+  const shownColor = editing ? draftColor : pet.color || "#ff8a1f";
+  const shownName = editing ? draftName.trim() || "Опорыш" : pet.name || "Опорыш";
+  const pal = buildPetPalette(shownColor);
 
   const minStat = Math.min(pet.food, pet.sleep, pet.mood, pet.clean);
   const sadLevel = minStat < 30 ? 1 : minStat < 55 ? 0.6 : 0;
@@ -177,13 +209,13 @@ export function PetView({
 
     if (action === "food") {
       setAnimMode("eat");
-      setTimeout(() => setAnimMode("idle"), 1950);
+      setTimeout(() => setAnimMode("idle"), 1150);
     } else if (action === "play") {
       setAnimMode("hop");
-      setTimeout(() => setAnimMode("idle"), 1350);
+      setTimeout(() => setAnimMode("idle"), 900);
     } else if (action === "clean") {
       setAnimMode("clean");
-      setTimeout(() => setAnimMode("idle"), 1350);
+      setTimeout(() => setAnimMode("idle"), 1100);
     } else if (action === "sleep") {
       setAnimMode("nap");
       setTimeout(() => setAnimMode("idle"), 2600);
@@ -215,7 +247,7 @@ export function PetView({
 
   return (
     <div className="px-4 pt-3 pb-32 space-y-3.5 m-in">
-      {/* Переключатель, если ПЗ растит Опорышей с несколькими админами */}
+      {/* Переключатель, если у ПЗ несколько разноцветных Опорышей с разными админами */}
       {pets.length > 1 && (
         <div className="flex gap-2 overflow-x-auto no-scrollbar pb-1">
           {pets.map((p, i) => (
@@ -223,36 +255,63 @@ export function PetView({
               key={p.id}
               onClick={() => {
                 playBlip("tap");
+                setEditing(false);
                 setSelectedIdx(i);
               }}
-              className={`opora-btn shrink-0 px-3.5 py-2 rounded-[8px] text-[13px] font-bold transition-colors ${
+              className={`opora-btn shrink-0 px-3.5 py-2 rounded-[8px] text-[13px] font-bold flex items-center gap-2 transition-colors ${
                 i === selectedIdx
                   ? "bg-[#ff8a1f] text-black"
                   : "bg-[#161616] border border-[#303030] text-[#a6a6a6]"
               }`}
             >
-              {p.name} ({p.ownerName})
+              <span
+                className="w-2.5 h-2.5 rounded-full shrink-0 border border-black/30"
+                style={{ backgroundColor: p.color || "#ff8a1f" }}
+              />
+              <span>
+                {p.name} ({p.ownerName})
+              </span>
             </button>
           ))}
         </div>
       )}
 
-      {/* Главная тёмная карточка Опорыша (1-в-1 со скриншотом) */}
+      {/* Главная карточка Опорыша (1-в-1 со скриншотом) */}
       <div className="bg-[#121212] border border-[#262626] rounded-[18px] p-4 space-y-3 overflow-hidden relative">
-        {/* Шапка карточки */}
-        <div className="flex items-start justify-between">
-          <div>
-            <div className="text-[11px] font-extrabold tracking-widest text-[#ff8a1f] uppercase">ТАМАГОЧИ</div>
-            <h1 className="opora-h1 text-[30px] mt-0.5">{pet.name}</h1>
+        <div className="flex items-start justify-between gap-2">
+          <div className="min-w-0">
+            <div className="text-[11px] font-extrabold tracking-widest uppercase" style={{ color: pal.hex }}>
+              ТАМАГОЧИ
+            </div>
+            <div className="flex items-center gap-2 mt-0.5">
+              <h1 className="opora-h1 text-[30px] truncate">{shownName}</h1>
+              {onCustomize && (
+                <button
+                  type="button"
+                  aria-label="Изменить имя и цвет Опорыша"
+                  onClick={() => {
+                    playBlip("tap");
+                    setEditing((v) => !v);
+                  }}
+                  className={`opora-btn w-7 h-7 rounded-full flex items-center justify-center shrink-0 border transition-colors ${
+                    editing
+                      ? "bg-[#ff8a1f] text-black border-[#ff8a1f]"
+                      : "bg-[#1d1d1d] text-[#a6a6a6] border-[#2d2d2d] hover:text-white"
+                  }`}
+                >
+                  {editing ? <X className="w-3.5 h-3.5" /> : <Pencil className="w-3.5 h-3.5" />}
+                </button>
+              )}
+            </div>
             <div className="text-[13px] text-[#a6a6a6] mt-1 flex items-center gap-1.5 font-medium">
               <span>ур. {pet.level}</span>
               <span>·</span>
-              <span className="inline-block w-2.5 h-2.5 rounded-full bg-[#ff8a1f]" />
+              <span className="inline-block w-2.5 h-2.5 rounded-full" style={{ backgroundColor: pal.hex }} />
               <span>{moodLabel}</span>
             </div>
           </div>
 
-          <div className="flex flex-col items-end gap-1.5">
+          <div className="flex flex-col items-end gap-1.5 shrink-0">
             <div className="bg-[#1d1d1d] border border-[#2d2d2d] rounded-full px-3 py-1 flex items-center gap-1 text-[13px] font-extrabold font-mono tabular-nums">
               <Sparkles className="w-3.5 h-3.5 text-white" />
               <span>{pet.sparks}</span>
@@ -264,25 +323,92 @@ export function PetView({
           </div>
         </div>
 
-        {/* 3D-сцена Опорыша на тёмном фоне с мягким тёплым подсветом снизу */}
+        {/* 2D-иллюстрация Опорыша (глянцевый, с огоньком, в выбранном цвете!) */}
         <div
           className="relative w-full h-60 flex items-center justify-center rounded-[12px] overflow-hidden transition-colors duration-500"
           style={{
             background:
               animMode === "nap"
-                ? "radial-gradient(circle at 50% 65%, rgba(255,138,31,0.08) 0%, rgba(12,12,12,0) 70%)"
-                : "radial-gradient(circle at 50% 65%, rgba(255,138,31,0.22) 0%, rgba(18,18,18,0) 68%)",
+                ? `radial-gradient(circle at 50% 60%, ${pal.glowSoftRgba} 0%, rgba(12,12,12,0) 70%)`
+                : `radial-gradient(circle at 50% 58%, ${pal.glowRgba} 0%, rgba(18,18,18,0) 70%)`,
           }}
         >
-          <PetCanvas3D
-            stage={pet.stage}
-            xp={Math.min(100, (pet.level - 1) * 25 + Math.round((pet.xp / Math.max(1, pet.xpToNext)) * 25))}
+          <PetArt2D
+            color={shownColor}
+            level={pet.level}
             hasHeadphones={pet.hasHeadphones}
             sadLevel={sadLevel}
             animMode={animMode}
             animTrigger={animTrigger}
           />
         </div>
+
+        {/* Панель настройки имени и цвета (открывается по карандашу, живое превью прямо на Опорыше!) */}
+        {editing && onCustomize && (
+          <div className="bg-black border border-[#303030] rounded-[12px] p-3.5 space-y-3 m-in-fast">
+            <div className="space-y-1">
+              <label className="text-[12px] font-bold text-[#a6a6a6]">Имя Опорыша</label>
+              <input
+                maxLength={24}
+                placeholder="Например, Опорыш"
+                value={draftName}
+                onChange={(e) => setDraftName(e.target.value)}
+                className="w-full bg-[#161616] border border-[#303030] rounded-[8px] px-3 py-2 text-[15px] font-bold text-white"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-[12px] font-bold text-[#a6a6a6]">
+                <span>Цвет Опорыша</span>
+                <span className="font-mono text-white uppercase">{draftColor}</span>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {PET_COLOR_PRESETS.map((preset) => {
+                  const selected = draftColor.toLowerCase() === preset.hex.toLowerCase();
+                  return (
+                    <button
+                      key={preset.hex}
+                      type="button"
+                      title={preset.name}
+                      aria-label={`Цвет: ${preset.name}`}
+                      onClick={() => {
+                        playBlip("tap");
+                        setDraftColor(preset.hex);
+                      }}
+                      className={`opora-btn w-8 h-8 rounded-full border-2 transition-transform ${
+                        selected ? "border-white scale-110" : "border-transparent"
+                      }`}
+                      style={{ backgroundColor: preset.hex }}
+                    />
+                  );
+                })}
+
+                {/* Произвольный цвет из палитры */}
+                <label
+                  title="Выбрать любой цвет"
+                  className="opora-btn h-8 px-2.5 rounded-full bg-[#1d1d1d] border border-[#303030] text-[11px] font-bold text-white flex items-center gap-1.5 cursor-pointer"
+                >
+                  <span>Свой</span>
+                  <input
+                    type="color"
+                    value={draftColor}
+                    onChange={(e) => setDraftColor(e.target.value)}
+                    className="w-4 h-4 rounded-full bg-transparent border-0 p-0 cursor-pointer"
+                  />
+                </label>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              disabled={savingCustom}
+              onClick={handleSaveCustom}
+              className="opora-btn surface-orange w-full bg-[#ff8a1f] disabled:opacity-40 text-black font-black min-h-[44px] rounded-[8px] text-[14px]"
+            >
+              {savingCustom ? "Сохраняем..." : "Сохранить имя и цвет"}
+            </button>
+          </div>
+        )}
 
         {/* Шкала XP */}
         <div className="space-y-1.5">
@@ -294,8 +420,8 @@ export function PetView({
           </div>
           <div className="h-[5px] w-full bg-[#262626] rounded-full overflow-hidden">
             <div
-              className="h-full bg-[#ff8a1f] rounded-full transition-[width] duration-500"
-              style={{ width: `${xpPct}%` }}
+              className="h-full rounded-full transition-all duration-500"
+              style={{ width: `${xpPct}%`, backgroundColor: pal.hex }}
             />
           </div>
         </div>
@@ -309,7 +435,7 @@ export function PetView({
         <StatRing label="Чистота" value={pet.clean} color="#38bdf8" emoji="🫧" />
       </div>
 
-      {/* 4 кнопки действий: Покормить (✦2), Поиграть (беспл.), Уложить (беспл.), Помыть (✦1) */}
+      {/* 4 кнопки действий */}
       <div className="grid grid-cols-4 gap-2">
         {[
           { id: "food" as const, emoji: "🍩", title: "Покормить", cost: "✦ 2", disabled: pet.sparks < 2 },
@@ -382,7 +508,8 @@ export function PetView({
           ) : (
             <div className="space-y-2.5">
               <p className="text-[13px] text-[#a6a6a6] leading-relaxed">
-                Вы растите этого Опорыша вместе с <strong className="text-white">{pet.ownerName}</strong>. Есть код от другого админа? Введите его ниже:
+                Вы растите «<strong className="text-white">{pet.name}</strong>» вместе с{" "}
+                <strong className="text-white">{pet.ownerName}</strong>. Есть код от другого админа? Введите его ниже:
               </p>
               <div className="flex gap-2">
                 <input
@@ -402,7 +529,6 @@ export function PetView({
             </div>
           )}
 
-          {/* Аватарки со-родителей: Растят [Л] [А] 2 из 4 */}
           <div className="flex items-center gap-2.5 pt-1 border-t border-[#222]">
             <span className="text-[13px] text-[#a6a6a6]">Растят:</span>
             <div className="flex items-center -space-x-1.5">

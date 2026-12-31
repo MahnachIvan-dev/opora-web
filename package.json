@@ -1,6 +1,6 @@
 {
   "name": "opora-web",
-  "version": "4.0.0",
+  "version": "7.0.0",
   "private": true,
   "scripts": {
     "dev": "next dev",
@@ -12,15 +12,13 @@
     "next": "^15.5.9",
     "pg": "^8.13.1",
     "react": "^19.2.3",
-    "react-dom": "^19.2.3",
-    "three": "^0.172.0"
+    "react-dom": "^19.2.3"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",
     "@types/pg": "^8.11.10",
     "@types/react": "^19.2.0",
     "@types/react-dom": "^19.2.0",
-    "@types/three": "^0.172.0",
     "autoprefixer": "^10.4.20",
     "postcss": "^8.4.49",
     "tailwindcss": "^3.4.17",
