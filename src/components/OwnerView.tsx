@@ -2,13 +2,17 @@
 
 import { useEffect, useState } from "react";
 import {
-  BarChart2, Users, MessagesSquare, Heart, SlidersHorizontal,
-  UserPlus, ChevronDown, Star, Check, Plus, Minus, Database, AlertTriangle, Trash2, Copy, Send, ImagePlus, Sparkles, X
+  BarChart2, Users, MessagesSquare, Heart, SlidersHorizontal, Sparkles, Send, Droplet,
+  UserPlus, ChevronDown, Star, Check, Plus, Minus, Database, AlertTriangle, Trash2, Copy, ImagePlus, X
 } from "lucide-react";
 import { BottomNav } from "./BottomNav";
 import { AvatarSmiley } from "./AvatarSmiley";
+import { PetView } from "./PetView";
 import { playBlip } from "@/lib/sound";
 import { pluralRu } from "@/lib/plural";
+
+const DEFAULT_WELCOME =
+  "Добро пожаловать в Точку опоры 🧡\n\nЗдесь можно позвать живого собеседника или расклад таро. Профили друг друга скрыты, а мини-приложение всегда доступно по кнопке «Точка опоры» слева от поля ввода.";
 
 function formatDuration(sec: number) {
   const m = Math.floor(sec / 60);
@@ -103,9 +107,6 @@ export function OwnerView({
   onNotify: (msg: string) => void;
 }) {
   const [tab, setTab] = useState("summary");
-  const [clientsSubTab, setClientsSubTab] = useState<"regular" | "broadcast">("regular");
-  const [rulesSubTab, setRulesSubTab] = useState<"shift" | "texts" | "system">("shift");
-
   const [selectedDayIdx, setSelectedDayIdx] = useState<number | null>(null);
   const [expandedAdmin, setExpandedAdmin] = useState<number | null>(null);
   const [showAddAdmin, setShowAddAdmin] = useState(false);
@@ -114,25 +115,24 @@ export function OwnerView({
   const [countdownSec, setCountdownSec] = useState<number>(0);
   const [busyBackup, setBusyBackup] = useState(false);
 
-  // Состояние формы рассылки
-  const [castAudience, setCastAudience] = useState<"all" | "streak" | "admins">("all");
-  const [castText, setCastText] = useState("");
-  const [castImage, setCastImage] = useState<string | null>(null);
-  const [sendingCast, setSendingCast] = useState(false);
-
   const owner = data.ownerData;
   const settings = owner?.settings;
 
-  // Локальная форма текстов и Weriti
+  // Форма рассылки + правил рассылки
+  const [castAudience, setCastAudience] = useState<"all" | "streak" | "admins">("all");
+  const [castText, setCastText] = useState("");
+  const [castImage, setCastImage] = useState<string | null>(null);
+  const [castPin, setCastPin] = useState<boolean>(Boolean(settings?.cast_default_pin ?? false));
+  const [castRate, setCastRate] = useState<number>(Number(settings?.cast_default_rate ?? 20));
+  const [castScheduled, setCastScheduled] = useState<string>("");
+  const [sendingCast, setSendingCast] = useState(false);
+
+  // Форма главного приветствия + 5 текстов оператора Weriti
   const [textsForm, setTextsForm] = useState({
     operator_name: settings?.operator_name || "Weriti",
     operator_custom_emoji_id: settings?.operator_custom_emoji_id || "",
     operator_emoji_fallback: settings?.operator_emoji_fallback || "✨",
-    bot_welcome_text:
-      settings?.bot_welcome_text ||
-      "Добро пожаловать в Точку опоры 🧡
-
-Здесь можно позвать живого собеседника или расклад таро. Ваша личность скрыта по умолчанию.",
+    bot_welcome_text: settings?.bot_welcome_text || DEFAULT_WELCOME,
     weriti_wait_text: settings?.weriti_wait_text || "Здравствуйте! Ожидайте, сейчас мы подберём вам админа.",
     weriti_connected_text:
       settings?.weriti_connected_text || "Приятного общения! Если захотите закрыть обращение, отправьте команду /close.",
@@ -142,13 +142,15 @@ export function OwnerView({
     weriti_rated_text:
       settings?.weriti_rated_text || "Спасибо за оценку! Напишите короткий отзыв одним сообщением — он поможет нам стать лучше.",
     weriti_thanks_text: settings?.weriti_thanks_text || "Спасибо за ваш отзыв! Будем рады видеть вас снова.",
+    weriti_off_hours_text:
+      settings?.weriti_off_hours_text ||
+      "Сейчас смена отдыхает. Мы получили ваше обращение и ответим, как только откроется смена.",
     crisis_help_text:
       settings?.crisis_help_text ||
       "Если вам сейчас тяжело — обратитесь за срочной помощью: 112 или круглосуточная линия психологической помощи. Мы уже позвали всю свободную смену.",
   });
   const [savingTexts, setSavingTexts] = useState(false);
 
-  // Синхронизируем форму, если владелец поменял премиум-эмодзи или приветствие в боте (/weriti, /welcome, /bye)
   useEffect(() => {
     if (!settings) return;
     setTextsForm((prev) => ({
@@ -201,7 +203,7 @@ export function OwnerView({
     if (savingTexts) return;
     setSavingTexts(true);
     try {
-      await updateSettings(textsForm, "Тексты бота и оператора Weriti сохранены");
+      await updateSettings(textsForm, "Приветствие бота и сообщения Weriti сохранены");
       playBlip("success");
     } finally {
       setSavingTexts(false);
@@ -215,17 +217,22 @@ export function OwnerView({
     }
     setSendingCast(true);
     try {
+      await updateSettings({ cast_default_rate: castRate, cast_default_pin: castPin });
       const res = await apiFetch("/api/broadcast", {
         method: "POST",
         body: JSON.stringify({
           audience: castAudience,
           text: castText.trim(),
           imageDataUrl: castImage,
+          pinMessage: castPin,
+          ratePerSec: castRate,
+          scheduledAt: castScheduled ? new Date(castScheduled).toISOString() : null,
         }),
       });
       playBlip("success");
       setCastText("");
       setCastImage(null);
+      setCastScheduled("");
       if (res.broadcast) {
         onMutateData((prev) =>
           prev.ownerData
@@ -233,7 +240,7 @@ export function OwnerView({
             : prev
         );
       }
-      onNotify("Рассылка запущена! Статус обновится автоматически");
+      onNotify(castScheduled ? "Рассылка запланирована" : "Рассылка запущена");
       setTimeout(() => onReload(true), 2000);
     } catch (e: any) {
       onNotify(e.message);
@@ -392,8 +399,8 @@ export function OwnerView({
   const audCounts = owner?.audienceCounts || { all_cnt: 0, streak_cnt: 0, admins_cnt: 0 };
 
   return (
-    <div className="relative z-10 max-w-md mx-auto pb-24">
-      {/* ВКЛАДКА 1: СВОДКА */}
+    <div className="relative z-10 max-w-md mx-auto pb-32">
+      {/* 1. СВОДКА */}
       {tab === "summary" && owner && (
         <div key="owner-summary" className="px-4 pt-3 space-y-5 m-in">
           {!settings?.owner_has_premium && (
@@ -491,7 +498,7 @@ export function OwnerView({
         </div>
       )}
 
-      {/* ВКЛАДКА 2: КОМАНДА */}
+      {/* 2. КОМАНДА */}
       {tab === "team" && (
         <div key="owner-team" className="px-4 pt-3 space-y-4 m-in">
           <div className="flex items-center justify-between">
@@ -655,7 +662,7 @@ export function OwnerView({
                         </button>
                       ) : (
                         <button
-                          onClick={() => updateSettings({ owner_takes_orders: false }, "Вы скрыты из витрины")}
+                          onClick={() => updateSettings({ owner_takes_orders: false }, "Вы скрыты с витрины")}
                           className="opora-btn bg-[#232323] text-[#a6a6a6] text-[13px] font-bold min-h-[42px] rounded-[6px]"
                         >
                           Скрыть себя
@@ -670,13 +677,14 @@ export function OwnerView({
         </div>
       )}
 
-      {/* ВКЛАДКА 3: ГРУППЫ */}
+      {/* 3. ГРУППЫ */}
       {tab === "groups" && owner && (
         <div key="owner-groups" className="px-4 pt-3 space-y-4 m-in">
           <div>
             <h1 className="opora-h1 text-[26px]">Рабочие группы</h1>
             <p className="text-[14px] text-[#a6a6a6] mt-1.5">
-              Включите «Темы» в группе, добавьте бота админом («Управление темами») и отправьте туда команду <span className="font-mono text-white">/connect КОД</span> за 5 минут.
+              Включите «Темы» в группе, выдайте боту права админа («Управление темами») и отправьте команду{" "}
+              <span className="font-mono text-white">/connect КОД</span> за 5 минут.
             </p>
           </div>
 
@@ -718,7 +726,7 @@ export function OwnerView({
                 </button>
               </div>
               <div className="text-[12px] text-[#a6a6a6]">
-                Работает даже при включённом Privacy Mode Telegram. Можно отправить и просто <span className="font-mono text-white">{pendingCode.connect_code}</span>.
+                Команда <span className="font-mono text-white">/connect</span> работает даже при включённом Privacy Mode Telegram.
               </div>
             </div>
           )}
@@ -754,526 +762,673 @@ export function OwnerView({
         </div>
       )}
 
-      {/* ВКЛАДКА 4: КЛИЕНТЫ + РАССЫЛКА */}
+      {/* 4. КЛИЕНТЫ И ПОДМЕНЫ */}
       {tab === "clients" && owner && settings && (
         <div key="owner-clients" className="px-4 pt-3 space-y-5 m-in">
-          {/* Сегменты: Постоянные | Рассылка */}
-          <div className="grid grid-cols-2 gap-1.5 bg-[#161616] border border-[#303030] p-1 rounded-[8px]">
-            {[
-              { id: "regular", label: "Постоянные" },
-              { id: "broadcast", label: "Рассылка" },
-            ].map((s) => (
+          <div>
+            <h1 className="opora-h1 text-[26px]">Постоянные клиенты</h1>
+            <p className="text-[14px] text-[#a6a6a6] mt-1.5">
+              У каждого свой админ и, если нужно, временный на подмену.
+            </p>
+          </div>
+
+          <div className="divide-y divide-[#303030] border-y border-[#303030]">
+            {owner.regularClients.length === 0 ? (
+              <div className="py-6 text-[14px] text-[#a6a6a6]">Пока нет закреплённых клиентов.</div>
+            ) : (
+              owner.regularClients.map((cl: any) => (
+                <div key={cl.client_id} className="py-3.5 flex items-center justify-between gap-2">
+                  <div>
+                    <div className="font-bold text-[15px]">{cl.client_name}</div>
+                    <div className="text-[13px] text-[#a6a6a6]">с нами {cl.months_with_us} мес</div>
+                  </div>
+
+                  <div className="flex items-center gap-3">
+                    <div className="text-right space-y-1">
+                      <div className="flex items-center justify-end gap-1.5 text-[14px] font-bold">
+                        <AvatarSmiley src={cl.main_avatar} name={cl.main_admin_name} size="sm" />
+                        <span>{cl.main_admin_name}</span>
+                      </div>
+                      {cl.temp_admin_name ? (
+                        <div className="text-[13px] font-bold text-[#ff8a1f]">{cl.temp_admin_name} врем.</div>
+                      ) : cl.silent_hours >= settings.quiet_hours ? (
+                        <div className="text-[13px] font-bold font-mono text-[#ff8a1f]">молчит {cl.silent_hours} ч</div>
+                      ) : null}
+                    </div>
+
+                    {cl.temp_admin_name && (
+                      <button
+                        onClick={async () => {
+                          playBlip("tap");
+                          onMutateData((prev) =>
+                            prev.ownerData
+                              ? {
+                                  ...prev,
+                                  ownerData: {
+                                    ...prev.ownerData,
+                                    regularClients: prev.ownerData.regularClients.map((c: any) =>
+                                      c.client_id === cl.client_id ? { ...c, temp_admin_name: null } : c
+                                    ),
+                                  },
+                                }
+                              : prev
+                          );
+                          await apiFetch("/api/fallback", {
+                            method: "POST",
+                            body: JSON.stringify({ action: "clear", clientId: cl.client_id }),
+                          });
+                          onNotify("Подмена снята");
+                        }}
+                        className="opora-btn bg-[#232323] text-white text-[13px] font-bold px-3 py-2 rounded-[6px]"
+                      >
+                        Снять подмену
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+
+          <div className="space-y-3">
+            <h2 className="font-extrabold text-[16px]">Подмена, если админ молчит</h2>
+
+            <div className="flex items-center justify-between">
+              <span className="text-[15px] text-white">Часов тишины до предложения</span>
+              <div className="flex items-center gap-2">
+                <button
+                  aria-label="Уменьшить часы тишины"
+                  onClick={() => updateSettings({ quiet_hours: Math.max(1, Number(settings.quiet_hours) - 1) })}
+                  className="opora-btn w-10 h-10 rounded-[6px] bg-[#232323] flex items-center justify-center"
+                >
+                  <Minus className="w-4 h-4" />
+                </button>
+                <span className="font-extrabold font-mono tabular-nums w-12 text-center">{settings.quiet_hours} ч</span>
+                <button
+                  aria-label="Увеличить часы тишины"
+                  onClick={() => updateSettings({ quiet_hours: Number(settings.quiet_hours) + 1 })}
+                  className="opora-btn w-10 h-10 rounded-[6px] bg-[#232323] flex items-center justify-center"
+                >
+                  <Plus className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            <div role="radiogroup" aria-label="Режим подмены" className="space-y-2.5">
               <button
-                key={s.id}
-                onClick={() => {
-                  playBlip("tap");
-                  setClientsSubTab(s.id as any);
-                }}
-                className={`py-2.5 rounded-[6px] text-[14px] font-bold transition-colors duration-[250ms] ${
-                  clientsSubTab === s.id ? "bg-[#ff8a1f] text-black" : "text-[#a6a6a6]"
+                role="radio"
+                aria-checked={settings.fallback_mode === "call"}
+                onClick={() => updateSettings({ fallback_mode: "call" }, "Режим: созывать смену автоматически")}
+                className={`opora-btn w-full text-left p-4 rounded-[8px] flex items-center justify-between transition-colors duration-[250ms] ${
+                  settings.fallback_mode === "call"
+                    ? "surface-orange bg-[#ff8a1f] text-black"
+                    : "bg-[#161616] border border-[#303030] text-white"
                 }`}
               >
-                {s.label}
+                <div>
+                  <div className="font-extrabold text-[15px]">Созывать смену</div>
+                  <div className={`text-[13px] mt-0.5 ${settings.fallback_mode === "call" ? "text-black" : "text-[#a6a6a6]"}`}>
+                    Бот сам зовёт свободного админа, клиенту ничего не предлагает
+                  </div>
+                </div>
+                {settings.fallback_mode === "call" && <Check className="w-5 h-5 shrink-0" />}
+              </button>
+
+              <button
+                role="radio"
+                aria-checked={settings.fallback_mode === "offer"}
+                onClick={() => updateSettings({ fallback_mode: "offer" }, "Режим: предлагать подмену клиенту")}
+                className={`opora-btn w-full text-left p-4 rounded-[8px] flex items-center justify-between transition-colors duration-[250ms] ${
+                  settings.fallback_mode === "offer"
+                    ? "surface-orange bg-[#ff8a1f] text-black"
+                    : "bg-[#161616] border border-[#303030] text-white"
+                }`}
+              >
+                <div>
+                  <div className="font-extrabold text-[15px]">Предложить клиенту</div>
+                  <div className={`text-[13px] mt-0.5 ${settings.fallback_mode === "offer" ? "text-black" : "text-[#a6a6a6]"}`}>
+                    Клиент выбирает подмену в мини-приложении и не теряет своего админа
+                  </div>
+                </div>
+                {settings.fallback_mode === "offer" && <Check className="w-5 h-5 shrink-0" />}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 5. ОПЕРАТОР WERITI + ГЛАВНОЕ ПРИВЕТСТВИЕ БОТА + ПРЕДПРОСМОТР (раздел 17 PDF) */}
+      {tab === "operator" && settings && (
+        <div key="owner-operator" className="px-4 pt-3 space-y-4 m-in">
+          <div>
+            <h1 className="opora-h1 text-[26px]">Оператор и тексты</h1>
+            <p className="text-[14px] text-[#a6a6a6] mt-1">
+              Главное приветствие на /start, премиум-эмодзи и все реплики оператора Weriti.
+            </p>
+          </div>
+
+          <div className="bg-[#161616] border border-[#ff8a1f] rounded-[8px] p-3.5 space-y-2.5">
+            <div className="flex items-center justify-between">
+              <div className="font-bold text-[15px] flex items-center gap-1.5">
+                <span>Оператор</span>
+                <span className="op-emoji-wiggle">{textsForm.operator_emoji_fallback}</span>
+                <span>{textsForm.operator_name}</span>
+              </div>
+              <span className="text-[12px] font-mono text-[#ff8a1f]">
+                {textsForm.operator_custom_emoji_id ? "Премиум ВКЛ" : "Обычный"}
+              </span>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <input
+                placeholder="Имя (Weriti)"
+                value={textsForm.operator_name}
+                onChange={(e) => setTextsForm({ ...textsForm, operator_name: e.target.value })}
+                className="bg-black border border-[#303030] rounded-[6px] px-3 py-2 text-[14px]"
+              />
+              <input
+                placeholder="Custom Emoji ID"
+                value={textsForm.operator_custom_emoji_id}
+                onChange={(e) => setTextsForm({ ...textsForm, operator_custom_emoji_id: e.target.value })}
+                className="bg-black border border-[#303030] rounded-[6px] px-3 py-2 text-[14px] font-mono"
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                onClick={() => window.open(`https://t.me/${botUsername}`, "_blank")}
+                className="opora-btn bg-[#232323] text-white text-[13px] font-bold py-2.5 rounded-[6px]"
+              >
+                Эмодзи в боте (/weriti)
+              </button>
+              <button
+                onClick={() => window.open(`https://t.me/${botUsername}`, "_blank")}
+                className="opora-btn bg-[#232323] text-white text-[13px] font-bold py-2.5 rounded-[6px]"
+              >
+                Медиа-пост (/welcome)
+              </button>
+            </div>
+          </div>
+
+          {[
+            { key: "bot_welcome_text", label: "Главное приветствие бота (/start)", rows: 4 },
+            { key: "weriti_wait_text", label: "1. Weriti: клиент нажал «Позвать» (ожидание)", rows: 2 },
+            { key: "weriti_connected_text", label: "2. Weriti: админ подключился (приятного общения + /close)", rows: 2 },
+            { key: "bye_template_text", label: "3. Weriti: диалог закрыт ({admin_name} + кнопка оценки)", rows: 2 },
+            { key: "weriti_rated_text", label: "4. Weriti: после оценки (просьба об отзыве)", rows: 2 },
+            { key: "weriti_thanks_text", label: "5. Weriti: благодарность после отзыва", rows: 2 },
+            { key: "weriti_off_hours_text", label: "6. Weriti: вне часов смены", rows: 2 },
+          ].map((field) => (
+            <div key={field.key} className="space-y-1">
+              <label className="block text-[13px] font-bold text-[#a6a6a6]">{field.label}</label>
+              <textarea
+                rows={field.rows}
+                value={(textsForm as any)[field.key]}
+                onChange={(e) => setTextsForm({ ...textsForm, [field.key]: e.target.value })}
+                className="w-full bg-[#161616] border border-[#303030] rounded-[8px] p-3 text-[14px] text-white leading-relaxed"
+              />
+            </div>
+          ))}
+
+          {settings.bot_welcome_file_id && (
+            <button
+              onClick={() => updateSettings({ clear_welcome_media: true }, "Медиа главного приветствия сброшено")}
+              className="opora-btn w-full bg-[#232323] text-[#a6a6a6] text-[13px] font-bold py-2.5 rounded-[8px]"
+            >
+              Убрать прикреплённое медиа из /start
+            </button>
+          )}
+
+          {/* Живой предпросмотр сообщений Telegram внизу (раздел 17 PDF) */}
+          <div className="space-y-2 pt-1">
+            <div className="text-[12px] font-bold text-[#a6a6a6] uppercase">Предпросмотр в Telegram</div>
+            <div className="bg-[#161616] border border-[#303030] rounded-[8px] p-3 space-y-2.5">
+              <div className="bg-[#232323] rounded-[8px] p-3 text-[13px] whitespace-pre-wrap leading-relaxed">
+                {textsForm.bot_welcome_text}
+              </div>
+              <div className="bg-[#232323] rounded-[8px] p-3 text-[13px] space-y-1 leading-relaxed">
+                <div className="font-extrabold text-white flex items-center gap-1">
+                  <span>Оператор</span>
+                  <span className="op-emoji-wiggle">{textsForm.operator_emoji_fallback}</span>
+                  <span>{textsForm.operator_name}</span>
+                </div>
+                <div className="whitespace-pre-wrap text-white">{textsForm.weriti_wait_text}</div>
+              </div>
+            </div>
+          </div>
+
+          <button
+            disabled={savingTexts}
+            onClick={saveTextsForm}
+            className="opora-btn surface-orange w-full bg-[#ff8a1f] disabled:opacity-40 text-black font-black min-h-[52px] rounded-[8px] text-[15px]"
+          >
+            {savingTexts ? "Сохраняем..." : "Сохранить тексты"}
+          </button>
+        </div>
+      )}
+
+      {/* 6. РАССЫЛКА И ПРАВИЛА РАССЫЛКИ (раздел 17 и 18 PDF) */}
+      {tab === "broadcast" && owner && (
+        <div key="owner-broadcast" className="px-4 pt-3 space-y-4 m-in">
+          <div>
+            <h1 className="opora-h1 text-[26px]">Рассылка</h1>
+            <p className="text-[14px] text-[#a6a6a6] mt-1">
+              Аудитория, картинка, закрепление, время и скорость (действуют и для команды /cast).
+            </p>
+          </div>
+
+          <div className="grid grid-cols-3 gap-2">
+            {[
+              { id: "all", label: "Всем", cnt: audCounts.all_cnt },
+              { id: "streak", label: "С огоньком", cnt: audCounts.streak_cnt },
+              { id: "admins", label: "Админам", cnt: audCounts.admins_cnt },
+            ].map((a) => (
+              <button
+                key={a.id}
+                onClick={() => {
+                  playBlip("tap");
+                  setCastAudience(a.id as any);
+                }}
+                className={`opora-btn p-2.5 rounded-[8px] text-left transition-colors duration-[250ms] ${
+                  castAudience === a.id
+                    ? "surface-orange bg-[#ff8a1f] text-black"
+                    : "bg-[#161616] border border-[#303030] text-white"
+                }`}
+              >
+                <div className="font-bold text-[13px]">{a.label}</div>
+                <div className={`text-[12px] font-mono tabular-nums ${castAudience === a.id ? "text-black" : "text-[#a6a6a6]"}`}>
+                  {a.cnt} чел.
+                </div>
               </button>
             ))}
           </div>
 
-          {clientsSubTab === "regular" && (
-            <div className="space-y-5 m-in-fast">
-              <div>
-                <h1 className="opora-h1 text-[26px]">Постоянные клиенты</h1>
-                <p className="text-[14px] text-[#a6a6a6] mt-1.5">
-                  У каждого свой админ и, если нужно, временный на подмену.
-                </p>
-              </div>
+          <textarea
+            rows={4}
+            placeholder="Напишите текст рассылки..."
+            value={castText}
+            onChange={(e) => setCastText(e.target.value)}
+            className="w-full bg-[#161616] border border-[#303030] rounded-[8px] p-3 text-[15px] text-white placeholder:text-[#a6a6a6]"
+          />
 
-              <div className="divide-y divide-[#303030] border-y border-[#303030]">
-                {owner.regularClients.length === 0 ? (
-                  <div className="py-6 text-[14px] text-[#a6a6a6]">Пока нет закреплённых клиентов.</div>
-                ) : (
-                  owner.regularClients.map((cl: any) => (
-                    <div key={cl.client_id} className="py-3.5 flex items-center justify-between gap-2">
-                      <div>
-                        <div className="font-bold text-[15px]">{cl.client_name}</div>
-                        <div className="text-[13px] text-[#a6a6a6]">с нами {cl.months_with_us} мес</div>
-                      </div>
+          <div className="flex items-center gap-2">
+            <label className="opora-btn flex-1 bg-[#232323] border border-[#303030] text-white font-bold text-[14px] min-h-[46px] rounded-[8px] flex items-center justify-center gap-2 cursor-pointer">
+              <ImagePlus className="w-4 h-4 text-[#ff8a1f]" />
+              {castImage ? "Заменить картинку" : "Прикрепить картинку"}
+              <input type="file" accept="image/*" className="hidden" onChange={onBroadcastFile} />
+            </label>
+            {castImage && (
+              <button
+                aria-label="Убрать картинку"
+                onClick={() => setCastImage(null)}
+                className="opora-btn w-11 h-[46px] bg-[#161616] border border-[#303030] rounded-[8px] flex items-center justify-center text-[#a6a6a6]"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
+          </div>
 
-                      <div className="flex items-center gap-3">
-                        <div className="text-right space-y-1">
-                          <div className="flex items-center justify-end gap-1.5 text-[14px] font-bold">
-                            <AvatarSmiley src={cl.main_avatar} name={cl.main_admin_name} size="sm" />
-                            <span>{cl.main_admin_name}</span>
-                          </div>
-                          {cl.temp_admin_name ? (
-                            <div className="text-[13px] font-bold text-[#ff8a1f]">{cl.temp_admin_name} врем.</div>
-                          ) : cl.silent_hours >= settings.quiet_hours ? (
-                            <div className="text-[13px] font-bold font-mono text-[#ff8a1f]">молчит {cl.silent_hours} ч</div>
-                          ) : null}
-                        </div>
+          {/* Правила рассылки: закрепление, скорость до 30/сек, отложенное время */}
+          <SpecSwitch
+            checked={castPin}
+            label="Закрепить сообщение"
+            desc="Тихо закреплять сообщение у получателя"
+            onToggle={() => {
+              const next = !castPin;
+              setCastPin(next);
+              updateSettings({ cast_default_pin: next });
+            }}
+          />
 
-                        {cl.temp_admin_name && (
-                          <button
-                            onClick={async () => {
-                              playBlip("tap");
-                              onMutateData((prev) =>
-                                prev.ownerData
-                                  ? {
-                                      ...prev,
-                                      ownerData: {
-                                        ...prev.ownerData,
-                                        regularClients: prev.ownerData.regularClients.map((c: any) =>
-                                          c.client_id === cl.client_id ? { ...c, temp_admin_name: null } : c
-                                        ),
-                                      },
-                                    }
-                                  : prev
-                              );
-                              await apiFetch("/api/fallback", {
-                                method: "POST",
-                                body: JSON.stringify({ action: "clear", clientId: cl.client_id }),
-                              });
-                              onNotify("Подмена снята");
-                            }}
-                            className="opora-btn bg-[#232323] text-white text-[13px] font-bold px-3 py-2 rounded-[6px]"
-                          >
-                            Снять подмену
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  ))
-                )}
-              </div>
+          <div className="bg-[#161616] border border-[#303030] rounded-[8px] p-3.5 flex items-center justify-between">
+            <div>
+              <div className="text-[14px] font-bold text-white">Скорость отправки</div>
+              <div className="text-[12px] text-[#a6a6a6]">Сообщений в секунду (лимит Telegram 30)</div>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                aria-label="Снизить скорость"
+                onClick={() => {
+                  const next = Math.max(1, castRate - 2);
+                  setCastRate(next);
+                  updateSettings({ cast_default_rate: next });
+                }}
+                className="opora-btn w-9 h-9 rounded-[6px] bg-[#232323] flex items-center justify-center"
+              >
+                <Minus className="w-4 h-4" />
+              </button>
+              <span className="font-extrabold font-mono tabular-nums w-10 text-center">{castRate}/с</span>
+              <button
+                aria-label="Увеличить скорость"
+                onClick={() => {
+                  const next = Math.min(30, castRate + 2);
+                  setCastRate(next);
+                  updateSettings({ cast_default_rate: next });
+                }}
+                className="opora-btn w-9 h-9 rounded-[6px] bg-[#232323] flex items-center justify-center"
+              >
+                <Plus className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
 
-              <div className="space-y-3">
-                <h2 className="font-extrabold text-[16px]">Подмена, если админ молчит</h2>
+          <div className="space-y-1">
+            <label className="block text-[13px] font-bold text-[#a6a6a6]">
+              Время отправки (оставьте пустым для немедленной)
+            </label>
+            <input
+              type="datetime-local"
+              value={castScheduled}
+              onChange={(e) => setCastScheduled(e.target.value)}
+              className="w-full bg-[#161616] border border-[#303030] rounded-[8px] px-3 py-2.5 text-[14px] font-mono text-white"
+            />
+          </div>
 
-                <div className="flex items-center justify-between">
-                  <span className="text-[15px] text-white">Часов тишины до предложения</span>
-                  <div className="flex items-center gap-2">
-                    <button
-                      aria-label="Уменьшить часы тишины"
-                      onClick={() => updateSettings({ quiet_hours: Math.max(1, Number(settings.quiet_hours) - 1) })}
-                      className="opora-btn w-10 h-10 rounded-[6px] bg-[#232323] flex items-center justify-center"
-                    >
-                      <Minus className="w-4 h-4" />
-                    </button>
-                    <span className="font-extrabold font-mono tabular-nums w-12 text-center">{settings.quiet_hours} ч</span>
-                    <button
-                      aria-label="Увеличить часы тишины"
-                      onClick={() => updateSettings({ quiet_hours: Number(settings.quiet_hours) + 1 })}
-                      className="opora-btn w-10 h-10 rounded-[6px] bg-[#232323] flex items-center justify-center"
-                    >
-                      <Plus className="w-4 h-4" />
-                    </button>
-                  </div>
-                </div>
-
-                <div role="radiogroup" aria-label="Режим подмены" className="space-y-2.5">
-                  <button
-                    role="radio"
-                    aria-checked={settings.fallback_mode === "call"}
-                    onClick={() => updateSettings({ fallback_mode: "call" }, "Режим: созывать смену автоматически")}
-                    className={`opora-btn w-full text-left p-4 rounded-[8px] flex items-center justify-between transition-colors duration-[250ms] ${
-                      settings.fallback_mode === "call"
-                        ? "surface-orange bg-[#ff8a1f] text-black"
-                        : "bg-[#161616] border border-[#303030] text-white"
-                    }`}
-                  >
-                    <div>
-                      <div className="font-extrabold text-[15px]">Созывать смену</div>
-                      <div className={`text-[13px] mt-0.5 ${settings.fallback_mode === "call" ? "text-black" : "text-[#a6a6a6]"}`}>
-                        Бот сам зовёт свободного админа, клиенту ничего не предлагает
-                      </div>
-                    </div>
-                    {settings.fallback_mode === "call" && <Check className="w-5 h-5 shrink-0" />}
-                  </button>
-
-                  <button
-                    role="radio"
-                    aria-checked={settings.fallback_mode === "offer"}
-                    onClick={() => updateSettings({ fallback_mode: "offer" }, "Режим: предлагать подмену клиенту")}
-                    className={`opora-btn w-full text-left p-4 rounded-[8px] flex items-center justify-between transition-colors duration-[250ms] ${
-                      settings.fallback_mode === "offer"
-                        ? "surface-orange bg-[#ff8a1f] text-black"
-                        : "bg-[#161616] border border-[#303030] text-white"
-                    }`}
-                  >
-                    <div>
-                      <div className="font-extrabold text-[15px]">Предложить клиенту</div>
-                      <div className={`text-[13px] mt-0.5 ${settings.fallback_mode === "offer" ? "text-black" : "text-[#a6a6a6]"}`}>
-                        Клиент выбирает подмену в мини-приложении и не теряет своего админа
-                      </div>
-                    </div>
-                    {settings.fallback_mode === "offer" && <Check className="w-5 h-5 shrink-0" />}
-                  </button>
+          {(castText.trim() || castImage) && (
+            <div className="space-y-1.5">
+              <div className="text-[12px] font-bold text-[#a6a6a6] uppercase">Предпросмотр</div>
+              <div className="bg-[#232323] border border-[#303030] rounded-[8px] overflow-hidden max-w-[88%]">
+                {castImage && <img src={castImage} alt="Превью" className="w-full max-h-48 object-cover" />}
+                <div className="p-3 text-[14px] whitespace-pre-wrap leading-relaxed">
+                  {castText.trim() || "Текст сообщения..."}
                 </div>
               </div>
             </div>
           )}
 
-          {/* РАССЫЛКА С КАРТИНКОЙ И ПРЕДПРОСМОТРОМ */}
-          {clientsSubTab === "broadcast" && (
-            <div className="space-y-4 m-in-fast">
-              <div>
-                <h1 className="opora-h1 text-[26px]">Рассылка</h1>
-                <p className="text-[14px] text-[#a6a6a6] mt-1">
-                  Отправка в личку через бота с картинкой и предпросмотром.
-                </p>
-              </div>
+          <button
+            disabled={sendingCast || !castText.trim()}
+            onClick={sendBroadcast}
+            className="opora-btn surface-orange w-full bg-[#ff8a1f] disabled:opacity-40 text-black font-black min-h-[52px] rounded-[8px] flex items-center justify-center gap-2"
+          >
+            <Send className="w-4 h-4" />
+            {sendingCast ? "Запускаем..." : castScheduled ? "Запланировать рассылку" : "Отправить сейчас"}
+          </button>
 
-              <div className="grid grid-cols-3 gap-2">
-                {[
-                  { id: "all", label: "Всем", cnt: audCounts.all_cnt },
-                  { id: "streak", label: "С огоньком", cnt: audCounts.streak_cnt },
-                  { id: "admins", label: "Админам", cnt: audCounts.admins_cnt },
-                ].map((a) => (
-                  <button
-                    key={a.id}
-                    onClick={() => {
-                      playBlip("tap");
-                      setCastAudience(a.id as any);
-                    }}
-                    className={`opora-btn p-2.5 rounded-[8px] text-left transition-colors duration-[250ms] ${
-                      castAudience === a.id
-                        ? "surface-orange bg-[#ff8a1f] text-black"
-                        : "bg-[#161616] border border-[#303030] text-white"
-                    }`}
-                  >
-                    <div className="font-bold text-[13px]">{a.label}</div>
-                    <div className={`text-[12px] font-mono tabular-nums ${castAudience === a.id ? "text-black" : "text-[#a6a6a6]"}`}>
-                      {a.cnt} чел.
-                    </div>
-                  </button>
-                ))}
-              </div>
-
-              <textarea
-                rows={4}
-                placeholder="Напишите текст рассылки..."
-                value={castText}
-                onChange={(e) => setCastText(e.target.value)}
-                className="w-full bg-[#161616] border border-[#303030] rounded-[8px] p-3 text-[15px] text-white placeholder:text-[#a6a6a6]"
-              />
-
-              <div className="flex items-center gap-2">
-                <label className="opora-btn flex-1 bg-[#232323] border border-[#303030] text-white font-bold text-[14px] min-h-[46px] rounded-[8px] flex items-center justify-center gap-2 cursor-pointer">
-                  <ImagePlus className="w-4 h-4 text-[#ff8a1f]" />
-                  {castImage ? "Заменить картинку" : "Прикрепить картинку"}
-                  <input type="file" accept="image/*" className="hidden" onChange={onBroadcastFile} />
-                </label>
-                {castImage && (
-                  <button
-                    aria-label="Убрать картинку"
-                    onClick={() => setCastImage(null)}
-                    className="opora-btn w-11 h-[46px] bg-[#161616] border border-[#303030] rounded-[8px] flex items-center justify-center text-[#a6a6a6]"
-                  >
-                    <X className="w-4 h-4" />
-                  </button>
-                )}
-              </div>
-
-              {/* Живой предпросмотр сообщения */}
-              {(castText.trim() || castImage) && (
-                <div className="space-y-1.5">
-                  <div className="text-[12px] font-bold text-[#a6a6a6] uppercase">Предпросмотр</div>
-                  <div className="bg-[#232323] border border-[#303030] rounded-[8px] overflow-hidden max-w-[88%]">
-                    {castImage && <img src={castImage} alt="Превью" className="w-full max-h-48 object-cover" />}
-                    <div className="p-3 text-[14px] whitespace-pre-wrap leading-relaxed">
-                      {castText.trim() || "Текст сообщения..."}
-                    </div>
+          {owner.broadcasts?.length > 0 && (
+            <div className="space-y-2 pt-2">
+              <div className="text-[13px] font-bold text-[#a6a6a6]">История рассылок</div>
+              {owner.broadcasts.map((b: any) => (
+                <div key={b.id} className="bg-[#161616] border border-[#303030] rounded-[8px] p-3 text-[13px] space-y-1">
+                  <div className="flex justify-between">
+                    <span className="font-bold text-[#ff8a1f]">
+                      {b.audience === "admins" ? "Админам" : b.audience === "streak" ? "С огоньком" : "Всем"}
+                    </span>
+                    <span className="font-mono text-[#a6a6a6]">
+                      {b.status === "sent"
+                        ? `Отправлено: ${b.sent_count}`
+                        : b.status === "sending"
+                        ? "Отправляется..."
+                        : "Запланирована"}
+                    </span>
                   </div>
+                  <div className="text-white line-clamp-2">{b.text}</div>
                 </div>
-              )}
-
-              <button
-                disabled={sendingCast || !castText.trim()}
-                onClick={sendBroadcast}
-                className="opora-btn surface-orange w-full bg-[#ff8a1f] disabled:opacity-40 text-black font-black min-h-[52px] rounded-[8px] flex items-center justify-center gap-2"
-              >
-                <Send className="w-4 h-4" />
-                {sendingCast ? "Запускаем..." : "Отправить рассылку"}
-              </button>
-
-              {owner.broadcasts?.length > 0 && (
-                <div className="space-y-2 pt-2">
-                  <div className="text-[13px] font-bold text-[#a6a6a6]">История рассылок</div>
-                  {owner.broadcasts.map((b: any) => (
-                    <div key={b.id} className="bg-[#161616] border border-[#303030] rounded-[8px] p-3 text-[13px] space-y-1">
-                      <div className="flex justify-between">
-                        <span className="font-bold text-[#ff8a1f]">
-                          {b.audience === "admins" ? "Админам" : b.audience === "streak" ? "С огоньком" : "Всем"}
-                        </span>
-                        <span className="font-mono text-[#a6a6a6]">
-                          {b.status === "sent"
-                            ? `Отправлено: ${b.sent_count}`
-                            : b.status === "sending"
-                            ? "Отправляется..."
-                            : "В очереди"}
-                        </span>
-                      </div>
-                      <div className="text-white line-clamp-2">{b.text}</div>
-                    </div>
-                  ))}
-                </div>
-              )}
+              ))}
             </div>
           )}
         </div>
       )}
 
-      {/* ВКЛАДКА 5: ПРАВИЛА И НАСТРОЙКИ */}
+      {/* 7. ПРАВИЛА: СМЕНА, ВЛАДЕЛЕЦ В СОЗЫВЕ, ЧАСЫ СМЕНЫ, ЭКСТРЕННАЯ ПОМОЩЬ, СНЕГ, БЭКАПЫ */}
       {tab === "rules" && settings && (
         <div key="owner-rules" className="px-4 pt-3 space-y-5 m-in">
           <h1 className="opora-h1 text-[26px]">Правила</h1>
 
-          {/* Сегменты: Смена | Тексты и Weriti | Система */}
-          <div className="grid grid-cols-3 gap-1.5 bg-[#161616] border border-[#303030] p-1 rounded-[8px]">
+          <div className="space-y-2">
+            <div className="text-[13px] font-bold text-[#a6a6a6] uppercase">Режим созыва</div>
+            <div role="radiogroup" aria-label="Режим созыва" className="grid grid-cols-2 gap-2">
+              {[
+                { id: "all", title: "Вся смена", desc: "Берёт первый" },
+                { id: "choose", title: "Выбор клиента", desc: "Зовёт одного" },
+              ].map((m) => (
+                <button
+                  key={m.id}
+                  role="radio"
+                  aria-checked={settings.call_mode === m.id}
+                  onClick={() => updateSettings({ call_mode: m.id }, `Режим созыва: ${m.title}`)}
+                  className={`opora-btn p-3.5 rounded-[8px] text-left transition-colors duration-[250ms] ${
+                    settings.call_mode === m.id
+                      ? "surface-orange bg-[#ff8a1f] text-black"
+                      : "bg-[#161616] border border-[#303030] text-white"
+                  }`}
+                >
+                  <div className="font-extrabold text-[15px]">{m.title}</div>
+                  <div className={`text-[13px] ${settings.call_mode === m.id ? "text-black" : "text-[#a6a6a6]"}`}>
+                    {m.desc}
+                  </div>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="space-y-2.5">
+            <SpecSwitch
+              checked={Boolean(settings.owner_takes_orders ?? true)}
+              label="Владелец в созыве"
+              desc="Показывать вас на витрине и тегать в созывах смены"
+              onToggle={() =>
+                updateSettings(
+                  { owner_takes_orders: !Boolean(settings.owner_takes_orders ?? true) },
+                  !Boolean(settings.owner_takes_orders ?? true) ? "Вы участвуете в созыве" : "Вы скрыты из созыва"
+                )
+              }
+            />
+
+            <SpecSwitch
+              checked={Boolean(settings.shift_hours_enabled ?? false)}
+              label="Часы работы смены"
+              desc="Вне часов смены админов не тегаем — клиенту отвечает Weriti"
+              onToggle={() =>
+                updateSettings(
+                  { shift_hours_enabled: !Boolean(settings.shift_hours_enabled ?? false) },
+                  !Boolean(settings.shift_hours_enabled ?? false) ? "Часы смены включены" : "Смена работает 24/7"
+                )
+              }
+            />
+
+            {Boolean(settings.shift_hours_enabled) && (
+              <div className="bg-[#161616] border border-[#303030] rounded-[8px] p-3.5 grid grid-cols-3 gap-2 text-center m-in-fast">
+                <div>
+                  <div className="text-[12px] text-[#a6a6a6] mb-1">Начало</div>
+                  <div className="flex items-center justify-center gap-1">
+                    <button
+                      onClick={() => updateSettings({ shift_start_hour: (Number(settings.shift_start_hour ?? 9) + 23) % 24 })}
+                      className="w-7 h-7 bg-[#232323] rounded-[6px] flex items-center justify-center"
+                    >
+                      <Minus className="w-3.5 h-3.5" />
+                    </button>
+                    <span className="font-mono font-bold text-[14px] w-11">
+                      {String(settings.shift_start_hour ?? 9).padStart(2, "0")}:00
+                    </span>
+                    <button
+                      onClick={() => updateSettings({ shift_start_hour: (Number(settings.shift_start_hour ?? 9) + 1) % 24 })}
+                      className="w-7 h-7 bg-[#232323] rounded-[6px] flex items-center justify-center"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[12px] text-[#a6a6a6] mb-1">Конец</div>
+                  <div className="flex items-center justify-center gap-1">
+                    <button
+                      onClick={() => updateSettings({ shift_end_hour: (Number(settings.shift_end_hour ?? 23) + 23) % 24 })}
+                      className="w-7 h-7 bg-[#232323] rounded-[6px] flex items-center justify-center"
+                    >
+                      <Minus className="w-3.5 h-3.5" />
+                    </button>
+                    <span className="font-mono font-bold text-[14px] w-11">
+                      {String(settings.shift_end_hour ?? 23).padStart(2, "0")}:00
+                    </span>
+                    <button
+                      onClick={() => updateSettings({ shift_end_hour: (Number(settings.shift_end_hour ?? 23) + 1) % 24 })}
+                      className="w-7 h-7 bg-[#232323] rounded-[6px] flex items-center justify-center"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[12px] text-[#a6a6a6] mb-1">Час. пояс</div>
+                  <div className="flex items-center justify-center gap-1">
+                    <button
+                      onClick={() => updateSettings({ shift_tz_offset: Math.max(-12, Number(settings.shift_tz_offset ?? 3) - 1) })}
+                      className="w-7 h-7 bg-[#232323] rounded-[6px] flex items-center justify-center"
+                    >
+                      <Minus className="w-3.5 h-3.5" />
+                    </button>
+                    <span className="font-mono font-bold text-[13px] w-11">
+                      UTC{Number(settings.shift_tz_offset ?? 3) >= 0 ? "+" : ""}
+                      {settings.shift_tz_offset ?? 3}
+                    </span>
+                    <button
+                      onClick={() => updateSettings({ shift_tz_offset: Math.min(12, Number(settings.shift_tz_offset ?? 3) + 1) })}
+                      className="w-7 h-7 bg-[#232323] rounded-[6px] flex items-center justify-center"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            <SpecSwitch
+              checked={Boolean(settings.crisis_help_enabled ?? true)}
+              label="Экстренная помощь"
+              desc="Автоматически слать контакты помощи и звать всю смену при тревожных словах"
+              onToggle={() =>
+                updateSettings(
+                  { crisis_help_enabled: !Boolean(settings.crisis_help_enabled ?? true) },
+                  !Boolean(settings.crisis_help_enabled ?? true) ? "Экстренная помощь включена" : "Экстренная помощь выключена"
+                )
+              }
+            />
+
+            {Boolean(settings.crisis_help_enabled ?? true) && (
+              <div className="space-y-2 m-in-fast">
+                <textarea
+                  rows={3}
+                  value={textsForm.crisis_help_text}
+                  onChange={(e) => setTextsForm({ ...textsForm, crisis_help_text: e.target.value })}
+                  className="w-full bg-[#161616] border border-[#303030] rounded-[8px] p-3 text-[13px] text-white"
+                />
+                <button
+                  onClick={() => updateSettings({ crisis_help_text: textsForm.crisis_help_text }, "Текст экстренной помощи сохранён")}
+                  className="opora-btn w-full bg-[#232323] text-white font-bold text-[13px] py-2.5 rounded-[8px]"
+                >
+                  Сохранить текст экстренной помощи
+                </button>
+              </div>
+            )}
+
+            <SpecSwitch
+              checked={Boolean(settings.snow_enabled ?? true)}
+              label="Новогодний снег"
+              desc="Падающие точки на тёмном фоне (выключается для всех)"
+              onToggle={() =>
+                updateSettings(
+                  { snow_enabled: !Boolean(settings.snow_enabled ?? true) },
+                  !Boolean(settings.snow_enabled ?? true) ? "Снег включён" : "Снег выключен"
+                )
+              }
+            />
+          </div>
+
+          <div className="divide-y divide-[#303030] border-y border-[#303030]">
+            <div className="py-3.5 flex items-center justify-between">
+              <div>
+                <div className="text-[15px] text-white">Интервал между созывами</div>
+                <div className="text-[13px] text-[#a6a6a6]">Пауза между пингами в General</div>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  aria-label="Уменьшить интервал"
+                  onClick={() => stepCallInterval(-1)}
+                  className="opora-btn w-9 h-9 rounded-[6px] bg-[#232323] flex items-center justify-center"
+                >
+                  <Minus className="w-4 h-4" />
+                </button>
+                <span className="font-extrabold font-mono tabular-nums w-16 text-center text-[14px]">
+                  {formatInterval(Number(settings.call_interval_sec ?? 60))}
+                </span>
+                <button
+                  aria-label="Увеличить интервал"
+                  onClick={() => stepCallInterval(1)}
+                  className="opora-btn w-9 h-9 rounded-[6px] bg-[#232323] flex items-center justify-center"
+                >
+                  <Plus className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
             {[
-              { id: "shift", label: "Смена" },
-              { id: "texts", label: "Тексты и Weriti" },
-              { id: "system", label: "Система" },
-            ].map((s) => (
-              <button
-                key={s.id}
-                onClick={() => {
-                  playBlip("tap");
-                  setRulesSubTab(s.id as any);
-                }}
-                className={`py-2 rounded-[6px] text-[13px] font-bold transition-colors duration-[250ms] ${
-                  rulesSubTab === s.id ? "bg-[#ff8a1f] text-black" : "text-[#a6a6a6]"
-                }`}
-              >
-                {s.label}
-              </button>
+              { key: "call_count", label: "Число созывов в General", val: settings.call_count, min: 1, max: 20 },
+              { key: "default_max_clients", label: "Лимит клиентов на админа", val: settings.default_max_clients, min: 1, max: 50 },
+              { key: "vacation_days_current_month", label: "Дни отдыха (текущий мес.)", val: settings.vacation_days_current_month, min: 0, max: 31 },
+              { key: "vacation_days_next_month", label: "Дни отдыха (следующий мес.)", val: settings.vacation_days_next_month, min: 0, max: 31 },
+              { key: "streak_pauses_default", label: "Пауз в запасе у Огонька", val: settings.streak_pauses_default ?? 1, min: 0, max: 10 },
+            ].map((item) => (
+              <div key={item.key} className="py-3.5 flex items-center justify-between">
+                <span className="text-[15px] text-white">{item.label}</span>
+                <div className="flex items-center gap-2">
+                  <button
+                    aria-label={`Уменьшить: ${item.label}`}
+                    onClick={() => updateSettings({ [item.key]: Math.max(item.min, Number(item.val) - 1) })}
+                    className="opora-btn w-9 h-9 rounded-[6px] bg-[#232323] flex items-center justify-center"
+                  >
+                    <Minus className="w-4 h-4" />
+                  </button>
+                  <span className="font-extrabold font-mono tabular-nums w-9 text-center">{item.val}</span>
+                  <button
+                    aria-label={`Увеличить: ${item.label}`}
+                    onClick={() => updateSettings({ [item.key]: Math.min(item.max, Number(item.val) + 1) })}
+                    className="opora-btn w-9 h-9 rounded-[6px] bg-[#232323] flex items-center justify-center"
+                  >
+                    <Plus className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
             ))}
           </div>
 
-          {rulesSubTab === "shift" && (
-            <div className="space-y-5 m-in-fast">
-              <div className="space-y-2">
-                <div className="text-[13px] font-bold text-[#a6a6a6] uppercase">Режим созыва</div>
-                <div role="radiogroup" aria-label="Режим созыва" className="grid grid-cols-2 gap-2">
-                  {[
-                    { id: "all", title: "Вся смена", desc: "Берёт первый" },
-                    { id: "choose", title: "Выбор клиента", desc: "Зовёт одного" },
-                  ].map((m) => (
-                    <button
-                      key={m.id}
-                      role="radio"
-                      aria-checked={settings.call_mode === m.id}
-                      onClick={() => updateSettings({ call_mode: m.id }, `Режим созыва: ${m.title}`)}
-                      className={`opora-btn p-3.5 rounded-[8px] text-left transition-colors duration-[250ms] ${
-                        settings.call_mode === m.id
-                          ? "surface-orange bg-[#ff8a1f] text-black"
-                          : "bg-[#161616] border border-[#303030] text-white"
-                      }`}
-                    >
-                      <div className="font-extrabold text-[15px]">{m.title}</div>
-                      <div className={`text-[13px] ${settings.call_mode === m.id ? "text-black" : "text-[#a6a6a6]"}`}>
-                        {m.desc}
-                      </div>
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <SpecSwitch
-                checked={Boolean(settings.owner_takes_orders ?? true)}
-                label="Владелец принимает заказы"
-                desc="Показывать вас на витрине и в созывах смены (брать заказы в группе вы можете всегда)"
-                onToggle={() =>
-                  updateSettings(
-                    { owner_takes_orders: !Boolean(settings.owner_takes_orders ?? true) },
-                    !Boolean(settings.owner_takes_orders ?? true) ? "Вы на витрине и в созывах" : "Вы скрыты с витрины"
-                  )
-                }
-              />
-
-              <div className="divide-y divide-[#303030] border-y border-[#303030]">
-                <div className="py-3.5 flex items-center justify-between">
-                  <div>
-                    <div className="text-[15px] text-white">Интервал между созывами</div>
-                    <div className="text-[13px] text-[#a6a6a6]">Пауза между пингами в General</div>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <button
-                      aria-label="Уменьшить интервал"
-                      onClick={() => stepCallInterval(-1)}
-                      className="opora-btn w-9 h-9 rounded-[6px] bg-[#232323] flex items-center justify-center"
-                    >
-                      <Minus className="w-4 h-4" />
-                    </button>
-                    <span className="font-extrabold font-mono tabular-nums w-16 text-center text-[14px]">
-                      {formatInterval(Number(settings.call_interval_sec ?? 60))}
-                    </span>
-                    <button
-                      aria-label="Увеличить интервал"
-                      onClick={() => stepCallInterval(1)}
-                      className="opora-btn w-9 h-9 rounded-[6px] bg-[#232323] flex items-center justify-center"
-                    >
-                      <Plus className="w-4 h-4" />
-                    </button>
-                  </div>
-                </div>
-
-                {[
-                  { key: "call_count", label: "Число созывов в General", val: settings.call_count, min: 1, max: 20 },
-                  { key: "default_max_clients", label: "Лимит клиентов на админа", val: settings.default_max_clients, min: 1, max: 50 },
-                  { key: "vacation_days_current_month", label: "Дни отдыха (текущий мес.)", val: settings.vacation_days_current_month, min: 0, max: 31 },
-                  { key: "vacation_days_next_month", label: "Дни отдыха (следующий мес.)", val: settings.vacation_days_next_month, min: 0, max: 31 },
-                  { key: "streak_pauses_default", label: "Пауз в запасе у Огонька", val: settings.streak_pauses_default ?? 1, min: 0, max: 10 },
-                ].map((item) => (
-                  <div key={item.key} className="py-3.5 flex items-center justify-between">
-                    <span className="text-[15px] text-white">{item.label}</span>
-                    <div className="flex items-center gap-2">
-                      <button
-                        aria-label={`Уменьшить: ${item.label}`}
-                        onClick={() => updateSettings({ [item.key]: Math.max(item.min, Number(item.val) - 1) })}
-                        className="opora-btn w-9 h-9 rounded-[6px] bg-[#232323] flex items-center justify-center"
-                      >
-                        <Minus className="w-4 h-4" />
-                      </button>
-                      <span className="font-extrabold font-mono tabular-nums w-9 text-center">{item.val}</span>
-                      <button
-                        aria-label={`Увеличить: ${item.label}`}
-                        onClick={() => updateSettings({ [item.key]: Math.min(item.max, Number(item.val) + 1) })}
-                        className="opora-btn w-9 h-9 rounded-[6px] bg-[#232323] flex items-center justify-center"
-                      >
-                        <Plus className="w-4 h-4" />
-                      </button>
-                    </div>
-                  </div>
-                ))}
-              </div>
+          <div className="bg-[#161616] border border-[#303030] rounded-[8px] p-4 space-y-3">
+            <div className="flex items-center justify-between">
+              <div className="font-bold text-[15px]">Бэкапы в канал-склад</div>
+              <Database className="w-4 h-4 text-[#ff8a1f]" />
             </div>
-          )}
-
-          {/* ТЕКСТЫ БОТА И ОПЕРАТОР WERITI */}
-          {rulesSubTab === "texts" && (
-            <div className="space-y-4 m-in-fast">
-              {/* Карточка премиум-эмодзи Weriti */}
-              <div className="bg-[#161616] border border-[#ff8a1f] rounded-[8px] p-3.5 space-y-2.5">
-                <div className="flex items-center justify-between">
-                  <div className="font-bold text-[15px] flex items-center gap-1.5">
-                    <Sparkles className="w-4 h-4 text-[#ff8a1f]" />
-                    Оператор {textsForm.operator_emoji_fallback} {textsForm.operator_name}
-                  </div>
-                  <span className="text-[12px] font-mono text-[#ff8a1f]">
-                    {textsForm.operator_custom_emoji_id ? "Премиум ВКЛ" : "Обычный"}
-                  </span>
-                </div>
-                <p className="text-[13px] text-[#a6a6a6]">
-                  Чтобы поставить анимированный Telegram Premium эмодзи без поиска ID вручную, отправьте боту команду <span className="font-mono text-white">/weriti</span> и скиньте нужный эмодзи.
-                </p>
-                <div className="grid grid-cols-2 gap-2">
-                  <input
-                    placeholder="Имя (Weriti)"
-                    value={textsForm.operator_name}
-                    onChange={(e) => setTextsForm({ ...textsForm, operator_name: e.target.value })}
-                    className="bg-black border border-[#303030] rounded-[6px] px-3 py-2 text-[14px]"
-                  />
-                  <input
-                    placeholder="Custom Emoji ID"
-                    value={textsForm.operator_custom_emoji_id}
-                    onChange={(e) => setTextsForm({ ...textsForm, operator_custom_emoji_id: e.target.value })}
-                    className="bg-black border border-[#303030] rounded-[6px] px-3 py-2 text-[14px] font-mono"
-                  />
-                </div>
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    onClick={() => window.open(`https://t.me/${botUsername}`, "_blank")}
-                    className="opora-btn bg-[#232323] text-white text-[13px] font-bold py-2.5 rounded-[6px]"
-                  >
-                    Открыть бота (/weriti)
-                  </button>
-                  <button
-                    onClick={() => window.open(`https://t.me/${botUsername}`, "_blank")}
-                    className="opora-btn bg-[#232323] text-white text-[13px] font-bold py-2.5 rounded-[6px]"
-                  >
-                    Пост с фото (/welcome)
-                  </button>
-                </div>
-              </div>
-
-              {[
-                { key: "bot_welcome_text", label: "Приветствие бота (/start)", rows: 3 },
-                { key: "weriti_wait_text", label: "Weriti: клиент выбрал админа (ожидание)", rows: 2 },
-                { key: "weriti_connected_text", label: "Weriti: админ подключился (приятного общения + /close)", rows: 2 },
-                { key: "bye_template_text", label: "Weriti: диалог закрыт ({admin_name} + кнопка оценки)", rows: 2 },
-                { key: "weriti_rated_text", label: "Weriti: после оценки (просьба об отзыве)", rows: 2 },
-                { key: "weriti_thanks_text", label: "Weriti: благодарность после отзыва", rows: 2 },
-                { key: "crisis_help_text", label: "Экстренная помощь (триггеры самоповреждения)", rows: 3 },
-              ].map((field) => (
-                <div key={field.key} className="space-y-1">
-                  <label className="block text-[13px] font-bold text-[#a6a6a6]">{field.label}</label>
-                  <textarea
-                    rows={field.rows}
-                    value={(textsForm as any)[field.key]}
-                    onChange={(e) => setTextsForm({ ...textsForm, [field.key]: e.target.value })}
-                    className="w-full bg-[#161616] border border-[#303030] rounded-[8px] p-3 text-[14px] text-white leading-relaxed"
-                  />
-                </div>
-              ))}
-
-              <button
-                disabled={savingTexts}
-                onClick={saveTextsForm}
-                className="opora-btn surface-orange w-full bg-[#ff8a1f] disabled:opacity-40 text-black font-black min-h-[52px] rounded-[8px] text-[15px]"
-              >
-                {savingTexts ? "Сохраняем..." : "Сохранить все тексты"}
-              </button>
+            <div className="text-[13px] text-[#a6a6a6] font-mono tabular-nums">
+              {owner?.lastBackup
+                ? `Последний (${owner.lastBackup.kind}): ${new Date(owner.lastBackup.created_at).toLocaleString("ru-RU")}`
+                : "Ещё не создавались"}
             </div>
-          )}
-
-          {/* СИСТЕМА, СНЕГ И БЭКАПЫ */}
-          {rulesSubTab === "system" && (
-            <div className="space-y-4 m-in-fast">
-              <SpecSwitch
-                checked={Boolean(settings.snow_enabled ?? true)}
-                label="Новогодний снег"
-                desc="Падающие точки на тёмном фоне (выключается для всех пользователей)"
-                onToggle={() =>
-                  updateSettings(
-                    { snow_enabled: !Boolean(settings.snow_enabled ?? true) },
-                    !Boolean(settings.snow_enabled ?? true) ? "Снег включён" : "Снег выключен"
-                  )
-                }
-              />
-
-              <div className="bg-[#161616] border border-[#303030] rounded-[8px] p-4 space-y-3">
-                <div className="flex items-center justify-between">
-                  <div className="font-bold text-[15px]">Бэкапы в канал-склад</div>
-                  <Database className="w-4 h-4 text-[#ff8a1f]" />
-                </div>
-                <div className="text-[13px] text-[#a6a6a6] font-mono tabular-nums">
-                  {owner?.lastBackup
-                    ? `Последний (${owner.lastBackup.kind}): ${new Date(owner.lastBackup.created_at).toLocaleString("ru-RU")}`
-                    : "Ещё не создавались"}
-                </div>
-                <button
-                  disabled={busyBackup}
-                  onClick={runManualBackup}
-                  className="opora-btn surface-orange w-full bg-[#ff8a1f] disabled:opacity-50 text-black font-black min-h-[50px] rounded-[8px] text-[15px]"
-                >
-                  {busyBackup ? "Отправляем дамп..." : "Сделать бэкап сейчас"}
-                </button>
-              </div>
-
-              <div className="bg-[#161616] border border-[#303030] rounded-[8px] p-4 space-y-2 text-[13px] text-[#a6a6a6]">
-                <div className="font-bold text-white text-[14px]">Быстрые команды в боте</div>
-                <div><span className="font-mono text-[#ff8a1f]">/welcome</span> — приветствие бота с медиа и премиум-эмодзи</div>
-                <div><span className="font-mono text-[#ff8a1f]">/weriti</span> — поставить премиум-эмодзи оператору Weriti</div>
-                <div><span className="font-mono text-[#ff8a1f]">/greeting @tag</span> — личное приветствие админа</div>
-                <div><span className="font-mono text-[#ff8a1f]">/bye</span> — шаблон прощания от Weriti с медиа</div>
-                <div><span className="font-mono text-[#ff8a1f]">/post</span> — закрепить пост в канале проекта</div>
-                <div><span className="font-mono text-[#ff8a1f]">/connect КОД</span> — подключить рабочую группу-форум</div>
-              </div>
-            </div>
-          )}
+            <button
+              disabled={busyBackup}
+              onClick={runManualBackup}
+              className="opora-btn surface-orange w-full bg-[#ff8a1f] disabled:opacity-50 text-black font-black min-h-[50px] rounded-[8px] text-[15px]"
+            >
+              {busyBackup ? "Отправляем дамп..." : "Сделать бэкап сейчас"}
+            </button>
+          </div>
         </div>
       )}
 
+      {/* 8. КАПЛЯ ВЛАДЕЛЬЦА */}
+      {tab === "pet" && (
+        <PetView
+          pet={data.pet}
+          canInvite
+          onNotify={onNotify}
+          onCare={async (petId, action) => {
+            const res = await apiFetch("/api/pet", { method: "POST", body: JSON.stringify({ petId, action }) });
+            if (res.pet) onMutateData((prev) => ({ ...prev, pet: res.pet }));
+          }}
+          onCreateInvite={async () => {
+            const res = await apiFetch("/api/pet/invite", { method: "POST" });
+            return res.link || null;
+          }}
+        />
+      )}
+
+      {/* 8 вкладок в 2 ряда по 4 (точно по разделам 02, 14, 17 PDF) */}
       <BottomNav
         activeId={tab}
         onChange={setTab}
@@ -1282,7 +1437,10 @@ export function OwnerView({
           { id: "team", label: "Команда", icon: <Users className="w-5 h-5" />, badge: owner?.pendingVacations?.length || 0 },
           { id: "groups", label: "Группы", icon: <MessagesSquare className="w-5 h-5" /> },
           { id: "clients", label: "Клиенты", icon: <Heart className="w-5 h-5" /> },
+          { id: "operator", label: "Оператор", icon: <Sparkles className="w-5 h-5" /> },
+          { id: "broadcast", label: "Рассылка", icon: <Send className="w-5 h-5" /> },
           { id: "rules", label: "Правила", icon: <SlidersHorizontal className="w-5 h-5" /> },
+          { id: "pet", label: "Капля", icon: <Droplet className="w-5 h-5" /> },
         ]}
       />
     </div>

@@ -41,8 +41,10 @@ export function PetView({
 
   const stageObj = STAGES.find((s) => s.id === pet.stage) || STAGES[0];
   const minStat = Math.min(pet.paint, pet.sleep, pet.mood);
-  const isSad = minStat < 25;
-  const moodStatus = animMode === "nap" ? "Спит" : minStat >= 50 ? "Всё хорошо" : minStat >= 25 ? "Нужна забота" : "Скучает";
+  const sadLevel = minStat < 30 ? 1 : minStat < 55 ? 0.6 : 0;
+  const moodStatus =
+    animMode === "nap" ? "Спит" : minStat >= 55 ? "Всё хорошо" : minStat >= 30 ? "Нужна забота" : "Скучает";
+  const progressPct = Math.min(100, Math.max(8, Number(pet.xp || 0)));
 
   async function handleAction(action: "paint" | "sleep" | "play") {
     if (!pet || busy) return;
@@ -53,19 +55,19 @@ export function PetView({
 
     if (action === "paint") {
       setAnimMode("eat");
-      setTimeout(() => setAnimMode("idle"), 1200);
+      setTimeout(() => setAnimMode("idle"), 2000);
     } else if (action === "play") {
       setAnimMode("hop");
-      setTimeout(() => setAnimMode("idle"), 680);
+      setTimeout(() => setAnimMode("idle"), 1350);
     } else if (action === "sleep") {
       setAnimMode("nap");
-      setTimeout(() => setAnimMode("idle"), 2600);
+      setTimeout(() => setAnimMode("idle"), 2800);
     }
 
     try {
       await onCare(pet.id, action);
       onNotify?.(
-        action === "paint" ? "Покормили Каплю краской" : action === "sleep" ? "Капля отдыхает" : "Поиграли с Каплей"
+        action === "paint" ? "Покормили Каплю краской (+2)" : action === "sleep" ? "Капля отдыхает" : "Поиграли с Каплей (+3)"
       );
     } finally {
       setBusy(false);
@@ -88,17 +90,18 @@ export function PetView({
   }
 
   return (
-    <div className="pb-24 m-in">
-      {/* Белая 3D-сцена Капли; при «Уложить» комната плавно темнеет */}
+    <div className="pb-28 m-in">
+      {/* Белая 3D-сцена Капли; при сне комната #2b2b2b (раздел 14 PDF) */}
       <div
         className={`surface-white w-full h-80 flex items-center justify-center relative overflow-hidden transition-colors duration-500 ${
-          animMode === "nap" ? "bg-[#232323]" : "bg-white"
+          animMode === "nap" ? "bg-[#2b2b2b]" : "bg-white"
         }`}
       >
         <PetCanvas3D
           stage={pet.stage}
+          xp={pet.xp}
           hasHeadphones={pet.hasHeadphones}
-          isSad={isSad}
+          sadLevel={sadLevel}
           animMode={animMode}
           animTrigger={animTrigger}
         />
@@ -108,7 +111,7 @@ export function PetView({
         <div className="flex items-baseline justify-between">
           <h2 className="opora-h1 text-[26px]">{stageObj.label}</h2>
           <span className="text-[14px] text-[#a6a6a6] font-mono tabular-nums">
-            {moodStatus} · {pet.xp} XP
+            {moodStatus} · {Math.min(100, pet.xp)}/100
           </span>
         </div>
 
@@ -116,7 +119,7 @@ export function PetView({
           <div className="h-1.5 w-full bg-[#303030] rounded-full overflow-hidden">
             <div
               className="h-full bg-[#ff8a1f] rounded-full transition-[width] duration-[600ms]"
-              style={{ width: `${stageObj.pct}%` }}
+              style={{ width: `${progressPct}%` }}
             />
           </div>
           <div className="grid grid-cols-4 mt-2 text-[13px]">

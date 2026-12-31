@@ -19,13 +19,15 @@ export function BottomNav({
   activeId: string;
   onChange: (id: string) => void;
 }) {
+  const isTwoRows = items.length > 5;
+  const cols = isTwoRows ? Math.ceil(items.length / 2) : items.length;
   const activeIdx = Math.max(0, items.findIndex((i) => i.id === activeId));
   const stepPct = 100 / items.length;
   const dotLeftPct = stepPct * activeIdx + stepPct / 2;
 
   return (
     <nav className="fixed bottom-0 left-0 right-0 z-40 bg-black pb-safe" aria-label="Основная навигация">
-      {/* Оранжевая полоса 4px с точкой-ручкой на конце, 0.55s, без цветного свечения (раздел 01 и 10) */}
+      {/* Оранжевая полоса 4px с точкой-ручкой на конце, 0.55s */}
       <div className="relative h-[4px] w-full bg-[#303030]">
         <div
           className="absolute top-0 left-0 h-[4px] bg-[#ff8a1f] transition-[width] duration-[550ms]"
@@ -45,8 +47,8 @@ export function BottomNav({
 
       <div
         role="tablist"
-        className="grid max-w-md mx-auto pt-2.5 pb-3 px-2"
-        style={{ gridTemplateColumns: `repeat(${items.length}, minmax(0, 1fr))` }}
+        className={`grid max-w-md mx-auto px-2 ${isTwoRows ? "gap-y-2 py-2.5" : "pt-2.5 pb-3"}`}
+        style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` }}
       >
         {items.map((item) => {
           const isActive = item.id === activeId;
@@ -61,7 +63,7 @@ export function BottomNav({
                 onChange(item.id);
                 window.scrollTo({ top: 0 });
               }}
-              className={`opora-btn relative flex flex-col items-center gap-1 transition-colors duration-200 ${
+              className={`opora-btn relative flex flex-col items-center gap-0.5 transition-colors duration-200 ${
                 isActive ? "text-[#ff8a1f]" : "text-[#a6a6a6]"
               }`}
             >
@@ -73,7 +75,7 @@ export function BottomNav({
                   </span>
                 )}
               </span>
-              <span className={`text-[12px] font-medium ${isActive ? "text-white" : "text-[#a6a6a6]"}`}>
+              <span className={`text-[11px] font-medium ${isActive ? "text-white" : "text-[#a6a6a6]"}`}>
                 {item.label}
               </span>
             </button>
